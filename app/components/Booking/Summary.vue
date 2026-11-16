@@ -16,6 +16,8 @@ const props = defineProps<{
   depositValue?: number | null
   tbc?: boolean
   depositPct?: number
+  /** Where the deposit is paid, e.g. "0974 901 668 (Airtel Money · Tmiladzi Media)". */
+  payTo?: string
 }>()
 /* the number counts to where it is going: feedback for the add-on just changed */
 const totalN = computed(() => props.totalValue ?? 0)
@@ -49,6 +51,10 @@ const depositText = computed(() => props.depositValue == null ? props.deposit : 
       <div class="mono cop-hi">Deposit to hold the date</div>
       <b class="num">{{ depositText }}</b>
       <div class="mono deposit__note">Balance due on delivery</div>
+      <p v-if="payTo" class="deposit__pay">
+        Paid by mobile money once we confirm, to <span class="nowrap">{{ payTo }}</span>,
+        with your booking reference.
+      </p>
     </div>
     <p class="note mt-4">
       Prices are in Zambian Kwacha. Work outside the Copperbelt carries a travel
@@ -76,4 +82,6 @@ const depositText = computed(() => props.depositValue == null ? props.deposit : 
 .deposit { margin-top: var(--tm-sys-space-4); padding: var(--tm-sys-space-4); border: 1px solid var(--tm-sys-color-secondary-container); border-radius: var(--tm-sys-shape-corner); background: var(--tm-sys-color-secondary-tint); }
 .deposit b { display: block; font-family: var(--tm-sys-type-display-family); font-variation-settings: var(--tm-sys-type-price-axes); font-size: 22px; color: var(--tm-sys-color-secondary-hover); letter-spacing: -.02em; }
 .deposit__note { margin-top: 6px; }
+.deposit__pay { margin: var(--tm-sys-space-3) 0 0; padding-top: var(--tm-sys-space-3); border-top: 1px dotted var(--tm-sys-color-secondary-container); font-size: 13px; line-height: 1.5; color: var(--tm-sys-color-on-surface-variant); }
+.nowrap { white-space: nowrap; }
 </style>

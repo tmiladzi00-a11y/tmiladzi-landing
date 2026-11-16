@@ -466,6 +466,13 @@ const addonIntro = computed(() => {
               <template #action><BaseButton size="sm" to="/terms" arrow>Read the full terms</BaseButton></template>
             </KeyTerms>
 
+            <SurfaceCard tone="cop" k="How you pay the deposit">
+              <p class="mt-0">Nothing is charged now. Once we confirm your date, pay
+                <template v-if="service && service.price != null && quote.quote.value.total">the deposit of <b>K{{ fmtMoney(quote.quote.value.deposit) }}</b></template><template v-else>the deposit</template>
+                by mobile money to <b class="nowrap">{{ momo }}</b>, using the booking reference we give you.
+                Your date is held for 72 hours while you pay; the balance is due on delivery.</p>
+            </SurfaceCard>
+
             <div id="acceptWrap">
               <AcceptBox id="k-terms" v-model="f.terms">
                 I have read and accept the
@@ -569,6 +576,7 @@ const addonIntro = computed(() => {
           :deposit-value="service && service.price != null && quote.quote.value.total ? quote.quote.value.deposit : null"
           :tbc="quote.quote.value.tbc"
           :deposit-pct="quote.quote.value.depositPct"
+          :pay-to="momo"
         />
         <SurfaceCard k="Rather just ask?" class="mt-5">
           <p class="mt-0">Not sure which coverage fits, or your day is unusual? Message

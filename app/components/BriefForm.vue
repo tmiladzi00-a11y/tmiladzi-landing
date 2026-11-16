@@ -12,7 +12,7 @@ const SPEC = ['No, use your standard', 'Yes, we have one']
    answer (and every budget would be "Under 10,000"). NDA and spec keep theirs,
    since "No" and "your standard" are the usual truth. */
 const f = reactive({
-  org: '', name: '', email: '', phone: '', sector: '', scope: '',
+  org: '', name: '', email: '', phone: '', sector: '', project: '', scope: '',
   when: '', where: '', budget: '', goal: '', nda: NDA[0]!, spec: SPEC[0]!, consent: false, website: '',
 })
 const formErr = ref('')
@@ -29,6 +29,7 @@ const problems = computed(() => {
     email: !em ? 'Please add your email so we can reply'
       : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em) ? 'That does not look like an email address. Check for a typo.' : undefined,
     sector: f.sector ? undefined : 'Please choose the closest sector',
+    project: f.project.trim() ? undefined : 'Please give the project a name, even a working title',
     scope: f.scope ? undefined : 'Please choose what you need made (or "Not sure yet")',
     budget: f.budget ? undefined : 'Please choose a band (or "Need guidance on budget")',
   }
@@ -60,6 +61,7 @@ function compose() {
     'Phone        : ' + v(f.phone),
     'Sector       : ' + v(f.sector),
     '',
+    'Project      : ' + v(f.project),
     'Scope        : ' + v(f.scope),
     'Dates        : ' + v(f.when),
     'Location     : ' + v(f.where),
@@ -89,7 +91,7 @@ async function submit() {
   try {
     const r = await $fetch<{ ok: boolean; sent?: boolean; reason?: string }>('/api/send', {
       method: 'POST',
-      body: { kind: 'brief', subject: `Project brief — ${f.org.trim()}`, text: text.value, replyTo: f.email.trim(), name: f.name.trim(), website: f.website },
+      body: { kind: 'brief', subject: `Project brief — ${f.project.trim()} (${f.org.trim()})`, text: text.value, replyTo: f.email.trim(), name: f.name.trim(), website: f.website },
     })
     if (r.ok && r.sent) { state.value = 'sent' }
     else { fallbackReason.value = r.reason === 'not-configured' ? 'Automatic sending is not switched on yet.' : 'We could not send that automatically.'; state.value = 'ready' }
@@ -142,9 +144,14 @@ function edit() {
 
     <fieldset class="q">
       <legend class="q__legend"><span class="q__n">03</span>What you need made</legend>
-      <FormField id="b-scope" label="Scope" :error="fieldErr('scope')" required>
-        <select id="b-scope" v-model="f.scope" name="scope"><option value="" disabled>Choose…</option><option v-for="o in SCOPES" :key="o">{{ o }}</option></select>
-      </FormField>
+      <FormRow>
+        <FormField id="b-project" label="Project name" :error="fieldErr('project')" required>
+          <input id="b-project" v-model="f.project" name="project" required maxlength="120" autocomplete="off" placeholder="e.g. Mine safety week film">
+        </FormField>
+        <FormField id="b-scope" label="Scope" :error="fieldErr('scope')" required>
+          <select id="b-scope" v-model="f.scope" name="scope"><option value="" disabled>Choose…</option><option v-for="o in SCOPES" :key="o">{{ o }}</option></select>
+        </FormField>
+      </FormRow>
     </fieldset>
 
     <fieldset class="q">

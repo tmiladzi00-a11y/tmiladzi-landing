@@ -26,25 +26,34 @@ export default defineEventHandler(async (event) => {
 
   // references are random; on the rare collision, draw again
   let ref = ''
-  for (let i = 0; i < 5 && !ref; i++) {
-    const candidate = newRef()
-    try {
-      await insertBooking(db, candidate, checked.value)
-      ref = candidate
-    } catch (e) {
-      if (i === 4 || !/unique|constraint/i.test(String(e))) throw e
+  try {
+    for (let i = 0; i < 5 && !ref; i++) {
+      const candidate = newRef()
+      try {
+        await insertBooking(db, candidate, checked.value)
+        ref = candidate
+      } catch (e) {
+        if (i === 4 || !/unique|constraint/i.test(String(e))) throw e
+      }
     }
+  } catch (e) {
+    // the wizard falls back to emailing the request; this line is the studio's trace of it
+    const v = checked.value
+    console.error(`booking not saved: ${v.service.name} on ${v.date} ${v.start}`, e instanceof Error ? e.message : e)
+    throw createError({ statusCode: 500, statusMessage: 'The booking could not be saved' })
   }
 
   const booking = (await getBooking(db, ref))!
   // the request is already stored: a failed email must not fail the booking
   const studio = studioNewBookingMail(booking, `${getRequestURL(event).origin}/admin/bookings/${ref}`)
   const receipt = clientReceivedMail(booking)
-  const [, sent] = await Promise.all([
+  const [toStudio, toClient] = await Promise.all([
     sendMail(event, { ...studio, replyTo: booking.email, tag: 'booking' }),
     sendMail(event, { ...receipt, to: booking.email, replyTo: studioAddress(event), tag: 'booking-received' }),
   ])
+  const outcome = (r: typeof toStudio) => (r.sent ? 'sent' : r.reason)
+  console.log(`booking ${ref} saved (${booking.packageName}, ${booking.date} ${booking.start}); studio mail: ${outcome(toStudio)}, client mail: ${outcome(toClient)}`)
 
   const q = checked.value.quote
-  return { ok: true, ref, total: q.total, deposit: q.deposit, depositPct: q.depositPct, tbq: q.tbc, emailed: sent.sent }
+  return { ok: true, ref, total: q.total, deposit: q.deposit, depositPct: q.depositPct, tbq: q.tbc, emailed: toClient.sent }
 })

@@ -55,5 +55,6 @@ export default defineEventHandler(async (event) => {
   const updated = (await getBooking(db, ref))!
   const mail = updated.status === 'approved' ? clientApprovedMail(updated) : clientClosedMail(updated)
   const sent = await sendMail(event, { ...mail, to: updated.email, replyTo: studioAddress(event), tag: `booking-${updated.status}` })
+  console.log(`booking ${ref} ${updated.status} by ${by}; client mail: ${sent.sent ? 'sent' : sent.reason}`)
   return { booking: updated, mailed: sent.sent }
 })

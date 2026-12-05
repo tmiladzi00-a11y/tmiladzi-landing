@@ -282,6 +282,6 @@ export function paymentLines(momo: { number: string; name: string; network: stri
     'PAYMENT',
     'Once we confirm your date, pay the deposit' + (deposit ? ` of K${new Intl.NumberFormat('en-ZM').format(deposit)}` : '') + ' by mobile money to:',
     '  ' + momoLine(momo),
-    `Use ${ref} as the payment reference. Your date is held for 72 hours after we confirm it.`,
+    `Use ${ref || 'your booking reference'} as the payment reference. Your date is held for 72 hours after we confirm it.`,
   ]
 }

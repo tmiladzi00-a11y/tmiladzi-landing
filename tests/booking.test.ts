@@ -92,4 +92,9 @@ describe('busy time and labels', () => {
     expect(text).toContain('K3,500')
     expect(momoLine({ number: '0974 901 668', name: 'Tmiladzi Media', network: 'Airtel' })).toBe('0974 901 668 (Airtel Money · Tmiladzi Media)')
   })
+  it('payment lines without a reference never print an empty one', () => {
+    const text = paymentLines({ number: '0974 901 668', name: '', network: '' }, '', 3500).join('\n')
+    expect(text).toContain('Use your booking reference as the payment reference')
+    expect(text).not.toMatch(/Use\s+as/)
+  })
 })

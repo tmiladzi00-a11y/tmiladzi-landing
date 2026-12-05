@@ -155,8 +155,8 @@ function collect() {
     return q ? [{ id: a.id, name: a.name, qty: q, unit: a.unit || '', amount: a.price == null ? null : a.price * q }] : []
   })
   return {
-    // provisional: the server issues the real reference when it stores the request
-    ref: 'TM-' + Date.now().toString(36).slice(-6).toUpperCase(),
+    // only the server issues references, once it has saved (or emailed) the request
+    ref: '',
     service: svc.name, serviceId: svc.id,
     base: svc.price, coverage: svc.cov,
     addons, addonQty: { ...quote.add.value }, total: t.total, tbq: t.tbc,
@@ -201,7 +201,7 @@ const reviewRows = computed<[string, string, number?][]>(() => {
 function bookingText(d: NonNullable<typeof data.value>): string {
   const lines = [
     'BOOKING REQUEST — TMILADZI MEDIA',
-    'Reference : ' + d.ref, '',
+    ...(d.ref ? ['Reference : ' + d.ref] : []), '',
     'Coverage  : ' + d.service + ' (' + d.coverage + ')',
     'Date      : ' + d.dateLabel,
     'Time      : ' + d.time,
@@ -237,7 +237,9 @@ const confirmLine = computed(() => {
 const waHref = computed(() => {
   const d = data.value
   if (!d) return SITE.whatsapp
-  return SITE.whatsapp + '?text=' + encodeURIComponent(`Hi Tmiladzi Media — I've just sent booking request ${d.ref} for ${d.service} on ${d.dateLabel}.`)
+  return SITE.whatsapp + '?text=' + encodeURIComponent(d.ref
+    ? `Hi Tmiladzi Media — I've just sent booking request ${d.ref} for ${d.service} on ${d.dateLabel}.`
+    : `Hi Tmiladzi Media — I'd like to book ${d.service} on ${d.dateLabel}. My request is below.`)
 })
 
 /* ---------- details validation ----------
@@ -308,11 +310,9 @@ async function send() {
       slotGone.value = r.field === 'start' || r.field === 'date'
       if (slotGone.value) api.loadAvailability()
       return
-    } else if (r.kind === 'no-database') {
-      await emailRequest(d)
     } else {
-      delivered.value = false
-      sendErr.value = 'We could not send that automatically. ' + COPY_FALLBACK
+      // no database here, or it failed to save: email the request so it still reaches the studio
+      await emailRequest(d)
     }
     go(6)
   } finally {
@@ -323,11 +323,15 @@ async function send() {
 /* No bookings database on this deployment: the request goes by email instead. */
 async function emailRequest(d: NonNullable<typeof data.value>) {
   try {
-    const r = await $fetch<{ ok: boolean; sent?: boolean; reason?: string }>('/api/send', {
+    const r = await $fetch<{ ok: boolean; sent?: boolean; reason?: string; ref?: string }>('/api/send', {
       method: 'POST',
-      body: { kind: 'booking', subject: `Booking request ${d.ref} — ${d.service}, ${d.dateLabel}`, text: bookingText(d), replyTo: d.email, name: d.name },
+      body: { kind: 'booking', subject: `${d.service}, ${d.dateLabel}`, text: bookingText(d), replyTo: d.email, name: d.name },
     })
     delivered.value = !!(r.ok && r.sent)
+    if (delivered.value) {
+      d.ref = r.ref ?? ''
+      forget()
+    }
     if (!delivered.value) sendErr.value = (r.reason === 'not-configured' ? 'Automatic sending is not switched on yet. ' : 'We could not send that automatically. ') + COPY_FALLBACK
   } catch {
     delivered.value = false
@@ -531,17 +535,17 @@ const addonIntro = computed(() => {
         <!-- STEP 6 — DONE -->
         <section v-else-if="step === 6" key="6" class="bstep" aria-labelledby="s6-h">
           <div class="confirmed">
-            <Eyebrow>Request sent</Eyebrow>
+            <Eyebrow>{{ delivered ? 'Request sent' : 'Not sent yet' }}</Eyebrow>
             <h2 id="s6-h" tabindex="-1" class="display h2 confirmed__h">{{ delivered ? 'Your request is with us.' : 'Your request is ready to send.' }}</h2>
             <p class="lede mt-4">{{ confirmLine }}</p>
             <p v-if="sendErr" class="err" role="alert">{{ sendErr }}</p>
-            <div class="refno">{{ data?.ref }}</div>
-            <p class="muted bstep__p">Keep that reference<template v-if="emailed">; a copy of your request is in your inbox at {{ data?.email }}</template>. <template v-if="delivered">It has reached us, and we will email you
+            <div v-if="data?.ref" class="refno">{{ data.ref }}</div>
+            <p class="muted bstep__p"><template v-if="data?.ref">Keep that reference<template v-if="emailed">; a copy of your request is in your inbox at {{ data?.email }}</template>. </template><template v-if="delivered">It has reached us, and we will email you
               within one working day to confirm the date and how long your session runs.</template><template v-else>Once it reaches us we reply within one working day to confirm the date and how long your session runs.</template> If you would rather
               talk it through now, WhatsApp is the fastest route.</p>
             <SurfaceCard tone="cop" k="Paying the deposit" class="mt-4">
               <p class="mt-0">Once we confirm, pay <template v-if="data?.total">the deposit of <b>K{{ fmtMoney(data.deposit) }}</b></template><template v-else>the deposit</template>
-                by mobile money to <b class="nowrap">{{ momo }}</b>, using <b>{{ data?.ref }}</b> as the reference.
+                by mobile money to <b class="nowrap">{{ momo }}</b>, using <template v-if="data?.ref"><b>{{ data.ref }}</b></template><template v-else>the booking reference we send you</template> as the reference.
                 Your date is held for 72 hours while you pay.</p>
             </SurfaceCard>
             <div class="bactions">

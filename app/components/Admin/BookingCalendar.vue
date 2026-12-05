@@ -6,7 +6,12 @@ import { MONTHS, DOW, iso, fmtDate, startOfMonth, addMonths, addDays, parseIso }
 /* The month at a glance for staff: confirmed bookings, requests still waiting,
    and blocked time, each in its own colour. Picking a day lists everything on
    it, with links to the bookings and a shortcut to block time that day. */
-const emit = defineEmits<{ block: [date: string] }>()
+const emit = defineEmits<{ block: [date: string]; open: [ref: string] }>()
+function openEntry(e: MouseEvent, ref: string) {
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+  e.preventDefault()
+  emit('open', ref)
+}
 
 const today = iso(new Date())
 const cursor = ref(startOfMonth(new Date()))
@@ -101,7 +106,7 @@ const summary = (c: { iso: string; entries: CalendarEntry[] }) => {
         <li v-for="e in dayEntries" :key="e.kind + e.key" class="item" :class="`item--${e.status}`">
           <span class="mono item__time">{{ when(e) }}</span>
           <span class="item__what">
-            <NuxtLink v-if="e.kind === 'booking'" :to="`/admin/bookings/${e.key}`">{{ e.label }}</NuxtLink>
+            <a v-if="e.kind === 'booking'" :href="`/admin/bookings/${e.key}`" aria-haspopup="dialog" @click="openEntry($event, e.key)">{{ e.label }}</a>
             <template v-else>{{ e.label }}</template>
           </span>
           <span class="mono item__status">{{ STATUS[e.status] }}<template v-if="e.depositDue"> · deposit due</template><template v-if="e.kind === 'booking'"> · {{ e.key }}</template></span>

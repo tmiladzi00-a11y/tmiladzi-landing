@@ -20,7 +20,7 @@ const q = refDebounced(computed(() => search.value.trim()), 300)
 const searching = computed(() => q.value.length >= 2)
 
 /* the calendar tab still loads the waiting list: its counts are the tab badges */
-const { data: res } = await useAsyncData('admin-bookings',
+const { data: res, refresh } = await useAsyncData('admin-bookings',
   () => adminCall<{ bookings: Booking[]; counts: { pending: number; deposit: number; overdue: number }; clash: Record<string, string[]> }>(
     `/api/admin/bookings?view=${view.value === 'calendar' ? 'pending' : view.value}` + (searching.value ? `&q=${encodeURIComponent(q.value)}` : '')),
   { watch: [view, q] })
@@ -38,7 +38,23 @@ const when = (b: Booking) => b.status === 'approved' && b.approvedHours
   : `from ${b.start} · asked ${b.requestedHours} h`
 const created = (s: string) => new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z').toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 
+/* ---------- every list, the calendar and search open a booking in a dialog ---------- */
+const openRef = ref('')
+function openRow(e: MouseEvent, ref: string) {
+  // ctrl/cmd/shift/middle click still opens the booking's page in a new tab
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+  e.preventDefault()
+  openRef.value = ref
+}
+async function decided(message: string) {
+  openRef.value = ''
+  msg.value = message
+  await refreshNuxtData(['admin-bookings', 'admin-counts', 'admin-calendar'])
+}
+watch(view, () => { openRef.value = '' })
+
 /* ---------- block time by hand: phone bookings, days off ---------- */
+const blocking = ref(false)
 const { data: blocksRes, refresh: refreshBlocks } = await useAsyncData('admin-blocks', () => adminCall<Block[]>('/api/admin/blocks'))
 const blocks = computed(() => blocksRes.value?.data ?? [])
 const bf = reactive({ date: '', allDay: true, start: '09:00', end: '17:00', reason: '' })
@@ -55,7 +71,9 @@ async function addBlock() {
   adding.value = false
   if (r.error) { blockErr.value = r.fields ?? {}; blockFormErr.value = r.error; return }
   blockErr.value = {}; blockFormErr.value = ''
+  msg.value = `Blocked ${fmtDate(bf.date)}, ${bf.allDay ? 'all day' : `${bf.start} – ${bf.end}`}.`
   bf.reason = ''; bf.date = ''
+  blocking.value = false
   await Promise.all([refreshBlocks(), cal.value?.refresh()])
 }
 async function removeBlock(b: Block) {
@@ -63,14 +81,12 @@ async function removeBlock(b: Block) {
   blockFormErr.value = r.error ?? ''
   await Promise.all([refreshBlocks(), cal.value?.refresh()])
 }
-/* "Block time this day" on the calendar fills in the form below */
+/* "Block time this day" on the calendar opens the form with that day filled in */
 const cal = ref<{ refresh: () => Promise<void> } | null>(null)
-function blockDay(date: string) {
+function openBlock(date = '') {
   bf.date = date
-  nextTick(() => {
-    document.getElementById('blocks-h')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    document.getElementById('b-reason')?.focus({ preventScroll: true })
-  })
+  blockErr.value = {}; blockFormErr.value = ''
+  blocking.value = true
 }
 const blockTime = (b: Block) => (b.start === '00:00' && b.end === '24:00' ? 'All day' : `${b.start} – ${b.end}`)
 </script>
@@ -91,18 +107,19 @@ const blockTime = (b: Block) => (b.start === '00:00' && b.end === '24:00' ? 'All
       <label for="find" class="sr-only">Search bookings</label>
       <input id="find" v-model="search" type="search" placeholder="Search by name, phone, email or reference" autocomplete="off">
       <span v-if="searching" class="mono find__n" role="status">{{ list.length }} found</span>
+      <BaseButton size="sm" class="find__block" @click="openBlock()">Block time</BaseButton>
     </div>
 
-    <AdminBookingCalendar v-if="view === 'calendar' && !searching" ref="cal" @block="blockDay" />
+    <AdminBookingCalendar v-if="view === 'calendar' && !searching" ref="cal" @block="openBlock" @open="openRef = $event" />
     <p v-else-if="res?.error" class="err" role="alert">{{ res.error }}</p>
     <p v-else-if="!list.length" class="muted empty">{{ searching ? `No bookings match “${q}”.` : view === 'pending' ? 'Nothing waiting. New requests appear here.' : view === 'deposit' ? 'No deposits outstanding.' : 'Nothing here yet.' }}</p>
     <ul v-else class="rows">
       <li v-for="b in list" :key="b.ref" class="bkrow">
-        <NuxtLink :to="`/admin/bookings/${b.ref}`" class="bkrow__main">
+        <a :href="`/admin/bookings/${b.ref}`" class="bkrow__main" aria-haspopup="dialog" @click="openRow($event, b.ref)">
           <span class="mono bkrow__ref">{{ b.ref }}</span>
           <span class="bkrow__when"><b>{{ fmtDate(b.date) }}</b> · {{ when(b) }}</span>
           <span class="bkrow__who">{{ b.name }} · {{ b.packageName }}</span>
-        </NuxtLink>
+        </a>
         <span class="num bkrow__total">{{ b.total ? 'K' + fmtMoney(b.total) : 'On request' }}</span>
         <span v-if="res?.data?.clash[b.ref]" class="chip chip--warn" :title="res.data.clash[b.ref]!.join('\n')">Clashes</span>
         <span v-else-if="view === 'pending' && !searching" class="mono bkrow__age">{{ created(b.createdAt) }}</span>
@@ -112,32 +129,38 @@ const blockTime = (b: Block) => (b.start === '00:00' && b.end === '24:00' ? 'All
       </li>
     </ul>
 
-    <section class="sec blocks" aria-labelledby="blocks-h">
-      <h2 id="blocks-h" class="sec__k">Block time</h2>
-      <p class="muted sec__p">For bookings taken by phone, and days the studio is closed. Blocked time cannot be booked on the site.</p>
-      <form class="bform" novalidate @submit.prevent="addBlock">
-        <FormField id="b-date" label="Date" :error="blockErr.date">
-          <input id="b-date" v-model="bf.date" type="date">
-        </FormField>
-        <label class="tick"><input v-model="bf.allDay" type="checkbox"> All day</label>
-        <template v-if="!bf.allDay">
-          <FormField id="b-start" label="From" :error="blockErr.start"><input id="b-start" v-model="bf.start" type="time" step="1800"></FormField>
-          <FormField id="b-end" label="Until" :error="blockErr.end"><input id="b-end" v-model="bf.end" type="time" step="1800"></FormField>
-        </template>
-        <FormField id="b-reason" label="Note (staff only)" class="bform__reason">
-          <input id="b-reason" v-model="bf.reason" placeholder="e.g. Phone booking: Banda wedding">
-        </FormField>
-        <BaseButton variant="copper" type="submit" :disabled="adding">{{ adding ? 'Blocking…' : 'Block it' }}</BaseButton>
-      </form>
-      <p v-if="blockFormErr" class="err">{{ blockFormErr }}</p>
-      <ul v-if="blocks.length" class="blist">
-        <li v-for="b in blocks" :key="b.id">
-          <span><b>{{ fmtDate(b.date) }}</b> · {{ blockTime(b) }}<template v-if="b.reason"> · {{ b.reason }}</template></span>
-          <AdminConfirmButton label="Remove" size="sm" :question="`Remove the block on ${fmtDate(b.date)}? That time becomes bookable again.`" confirm-label="Yes, remove" @confirm="removeBlock(b)" />
-        </li>
-      </ul>
-      <p v-else class="muted sec__p">No blocked time coming up.</p>
-    </section>
+    <AdminDialog :open="!!openRef" :title="openRef" @close="openRef = ''">
+      <AdminBookingDetail :key="openRef" :booking-ref="openRef" in-dialog @done="decided" />
+    </AdminDialog>
+
+    <AdminDialog :open="blocking" title="Block time" size="narrow" @close="blocking = false">
+      <div class="blocks">
+        <p class="muted sec__p">For bookings taken by phone, and days the studio is closed. Blocked time cannot be booked on the site.</p>
+        <form class="bform" novalidate @submit.prevent="addBlock">
+          <FormField id="b-date" label="Date" :error="blockErr.date">
+            <input id="b-date" v-model="bf.date" type="date" :autofocus="!bf.date">
+          </FormField>
+          <label class="tick"><input v-model="bf.allDay" type="checkbox"> All day</label>
+          <template v-if="!bf.allDay">
+            <FormField id="b-start" label="From" :error="blockErr.start"><input id="b-start" v-model="bf.start" type="time" step="1800"></FormField>
+            <FormField id="b-end" label="Until" :error="blockErr.end"><input id="b-end" v-model="bf.end" type="time" step="1800"></FormField>
+          </template>
+          <FormField id="b-reason" label="Note (staff only)" class="bform__reason">
+            <input id="b-reason" v-model="bf.reason" :autofocus="!!bf.date" placeholder="e.g. Phone booking: Banda wedding">
+          </FormField>
+          <BaseButton variant="copper" type="submit" :disabled="adding">{{ adding ? 'Blocking…' : 'Block it' }}</BaseButton>
+        </form>
+        <p v-if="blockFormErr" class="err">{{ blockFormErr }}</p>
+        <h3 v-if="blocks.length" class="sec__k blocks__k">Coming up</h3>
+        <ul v-if="blocks.length" class="blist">
+          <li v-for="b in blocks" :key="b.id">
+            <span><b>{{ fmtDate(b.date) }}</b> · {{ blockTime(b) }}<template v-if="b.reason"> · {{ b.reason }}</template></span>
+            <AdminConfirmButton label="Remove" size="sm" :question="`Remove the block on ${fmtDate(b.date)}? That time becomes bookable again.`" confirm-label="Yes, remove" @confirm="removeBlock(b)" />
+          </li>
+        </ul>
+        <p v-else class="muted sec__p">No blocked time coming up.</p>
+      </div>
+    </AdminDialog>
   </div>
 </template>
 
@@ -176,13 +199,16 @@ const blockTime = (b: Block) => (b.start === '00:00' && b.end === '24:00' ? 'All
 }
 .find input:focus { outline: none; border-color: var(--tm-sys-color-primary); }
 .find__n { font-size: var(--tm-sys-type-data-size-xs); color: var(--tm-sys-color-on-surface-faint); }
+.find__block { margin-left: auto; }
+.blocks { display: grid; gap: var(--tm-sys-space-4); }
+.blocks__k { margin-top: var(--tm-sys-space-2); }
 .chip--warn { color: var(--tm-sys-color-secondary-hover); border-color: var(--tm-sys-color-secondary-container); background: var(--tm-sys-color-secondary-tint); cursor: help; }
 .sec { margin-top: var(--tm-sys-space-7); border: 1px solid var(--tm-sys-color-outline); border-radius: var(--tm-sys-shape-corner); background: var(--tm-sys-elevation-2-bg); padding: var(--tm-sys-space-5); display: grid; gap: var(--tm-sys-space-3); }
 .sec__k { margin: 0; font-family: var(--tm-sys-type-data-family); font-size: var(--tm-sys-type-data-size-xs); font-weight: 500; letter-spacing: .16em; text-transform: uppercase; color: var(--tm-sys-color-secondary-hover); }
 .sec__p { margin: 0; font-size: 14.5px; }
-.bform { display: flex; flex-wrap: wrap; align-items: end; gap: var(--tm-sys-space-3); }
-.bform :deep(.field) { min-width: 150px; }
-.bform__reason { flex: 1 1 240px; }
+.bform { display: grid; grid-template-columns: 1fr 1fr; align-items: end; gap: var(--tm-sys-space-3) var(--tm-sys-space-4); }
+.bform > :first-child, .bform__reason, .bform > .btn, .bform .tick { grid-column: 1 / -1; }
+.bform > .btn { justify-self: start; }
 .tick { display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: var(--tm-sys-density-control-h); color: var(--tm-sys-color-on-surface-variant); cursor: pointer; }
 .blist { list-style: none; margin: 0; padding: 0; display: grid; }
 .blist li { display: flex; justify-content: space-between; align-items: center; gap: var(--tm-sys-space-3); padding: 10px 0; border-top: 1px solid var(--tm-sys-color-outline-variant); font-size: 14.5px; }

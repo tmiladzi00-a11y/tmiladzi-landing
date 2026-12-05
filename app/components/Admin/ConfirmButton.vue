@@ -27,7 +27,7 @@ function no() { armed.value = false }
 
 <template>
   <BaseButton v-if="!armed" :size="props.size" :disabled="disabled" class="cb__trigger" @click="arm">{{ label }}</BaseButton>
-  <div v-else ref="box" class="cb" role="alertdialog" :aria-labelledby="id" @keydown.esc="no">
+  <div v-else ref="box" class="cb" role="alertdialog" :aria-labelledby="id" @keydown.esc.prevent.stop="no">
     <p :id="id" class="cb__q">{{ question }}</p>
     <div class="cb__btns">
       <BaseButton variant="copper" size="sm" @click="yes">{{ confirmLabel }}</BaseButton>

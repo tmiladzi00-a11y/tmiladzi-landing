@@ -27,6 +27,17 @@ export function studioHhmm(ms: number, offsetMin = STUDIO_UTC_OFFSET_MIN): strin
   return new Date(ms + offsetMin * 60_000).toISOString().slice(11, 16)
 }
 
+/** A busy interval with what holds it: what staff see. */
+export interface LabeledBusy extends Busy { kind: 'booking' | 'block'; label: string }
+
+/** What holds time on a day, clipped to the day and earliest first, as staff read it. */
+export function dayEntries(busy: LabeledBusy[], dateIso: string): { key: string; when: string; label: string; block: boolean }[] {
+  const from = studioMs(dateIso, '00:00')
+  const to = from + 24 * HOUR
+  return busy.filter((x) => x.s < to && x.e > from).sort((x, y) => x.s - y.s)
+    .map((x) => ({ key: `${x.s}-${x.label}`, when: `${studioHhmm(Math.max(x.s, from))} – ${studioHhmm(Math.min(x.e, to)).replace(/^00:00$/, '24:00')}`, label: x.label, block: x.kind === 'block' }))
+}
+
 /** True when any busy interval intersects [s, e). Touching ends do not clash. */
 export function overlaps(busy: Busy[], s: number, e: number): boolean {
   for (const b of busy) if (b.s < e && b.e > s) return true

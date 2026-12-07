@@ -4,7 +4,7 @@ import type { Addon, PackageRecord, Service } from '~/content/types'
 import { TIERS, TIER_LABEL, blankPackage, checkPackage, type Errors } from '~/utils/catalog'
 import { fmtMoney } from '~/utils/money'
 
-definePageMeta({ layout: 'admin' })
+definePageMeta({ layout: 'admin', viewTransition: false }) // see layouts/admin.vue
 
 const route = useRoute()
 const isNew = computed(() => route.params.id === 'new')
@@ -122,10 +122,8 @@ function setExtraHours(a: AddonForm) {
 }
 
 const formErr = ref('')
-const saved = ref('')
 const saving = ref<'' | 'publish' | 'draft'>('')
-/* shown on the packages list after a redirect from here */
-const flash = useState('admin-flash', () => '')
+const toast = useToast()
 
 function focusFirstProblem() {
   nextTick(() => {
@@ -139,7 +137,6 @@ function focusFirstProblem() {
    click. Draft: save without publishing (taking a live package off the site);
    only taking one down returns to the list, a plain draft save stays here. */
 async function save(publish: boolean) {
-  saved.value = ''
   submitted.value = true
   if (!check.value.ok) { formErr.value = ''; focusFirstProblem(); return }
   const wasLive = form.published
@@ -161,11 +158,11 @@ async function save(publish: boolean) {
   submitted.value = false
   touched.clear()
   if (publish || wasLive) {
-    flash.value = publish ? `“${p.name}” is live on the booking page.` : `“${p.name}” moved to drafts and is no longer on the site.`
+    toast.success(publish ? `“${p.name}” is live on the booking page.` : `“${p.name}” moved to drafts and is no longer on the site.`)
     return navigateTo('/admin')
   }
+  toast.success('Draft saved. It is not on the site until you publish it.')
   if (isNew.value) return navigateTo(`/admin/packages/${p.id}`, { replace: true })
-  saved.value = 'Draft saved. It is not on the site until you publish it.'
 }
 
 async function remove() {
@@ -173,7 +170,7 @@ async function remove() {
   if (r.error) { formErr.value = r.error; return }
   clearNuxtData('admin-packages')
   snapshot.value = JSON.stringify(form)
-  flash.value = `“${form.name}” was deleted.`
+  toast.success(`“${form.name}” was deleted.`)
   return navigateTo('/admin')
 }
 </script>
@@ -318,7 +315,6 @@ async function remove() {
           <p v-else-if="submitted && problems" class="err" role="alert">
             {{ problems === 1 ? 'One field needs' : `${problems} fields need` }} attention before this can be saved.
           </p>
-          <p v-else-if="saved && !dirty" class="mono ok" role="status">{{ saved }}</p>
           <p v-else-if="dirty" class="mono pending">Unsaved changes</p>
           <div class="ed__actions">
             <BaseButton variant="copper" :disabled="!!saving" @click="save(true)">
@@ -398,9 +394,8 @@ async function remove() {
 .tick input { margin-top: 3px; }
 .ed__foot { position: sticky; bottom: 0; z-index: 2; padding: var(--tm-sys-space-4) 0; background: var(--tm-sys-color-surface); border-top: 1px solid var(--tm-sys-color-outline); display: grid; gap: var(--tm-sys-space-3); }
 .ed__actions { display: flex; flex-wrap: wrap; gap: var(--tm-sys-space-3); }
-.ed__foot .err, .ok, .pending { margin: 0; }
-.ok, .pending { font-size: var(--tm-sys-type-data-size-sm); }
-.ok { color: var(--tm-sys-color-primary-hover); }
+.ed__foot .err, .pending { margin: 0; }
+.pending { font-size: var(--tm-sys-type-data-size-sm); }
 .pending { color: var(--tm-sys-color-secondary-hover); }
 .del { margin-left: auto; }
 </style>

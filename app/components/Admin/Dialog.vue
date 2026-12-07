@@ -17,16 +17,25 @@ const id = useId()
 const footId = `${id}-foot`
 provide(DIALOG_FOOTER, `#${footId}`)
 
+function show(d: HTMLDialogElement) {
+  d.showModal()
+  openDialogs.value = [...openDialogs.value, d]
+}
+const untrack = () => { openDialogs.value = openDialogs.value.filter((x) => x !== el.value) }
 watch(() => props.open, (open) => {
   const d = el.value
   if (!d) return
-  if (open && !d.open) d.showModal()
+  if (open && !d.open) show(d)
   else if (!open && d.open) d.close()
 }, { flush: 'post' })
-onMounted(() => { if (props.open) el.value?.showModal() })
+onMounted(() => { if (props.open && el.value) show(el.value) })
+onBeforeUnmount(untrack)
 
 /* Escape, the close button and the backdrop all end up here */
-function onClose() { if (props.open) emit('close') }
+function onClose() {
+  untrack()
+  if (props.open) emit('close')
+}
 function onClick(e: MouseEvent) { if (e.target === el.value) el.value?.close() }
 </script>
 
@@ -42,7 +51,13 @@ function onClick(e: MouseEvent) { if (e.target === el.value) el.value?.close() }
       <div class="dlg__body">
         <Suspense>
           <slot />
-          <template #fallback><p class="muted dlg__wait">Loading…</p></template>
+          <template #fallback>
+            <!-- the rough shape of a booking, so the dialog does not jump when it arrives -->
+            <div class="dlg__wait" role="status" aria-busy="true" aria-label="Loading">
+              <i class="bone dlg__b-title" /><i class="bone dlg__b-sub" style="--i: 1" />
+              <div class="dlg__b-cards"><i class="bone dlg__b-card" style="--i: 2" /><i v-if="size === 'wide'" class="bone dlg__b-card" style="--i: 3" /></div>
+            </div>
+          </template>
         </Suspense>
       </div>
       <div :id="footId" class="dlg__foot" />
@@ -75,7 +90,11 @@ function onClick(e: MouseEvent) { if (e.target === el.value) el.value?.close() }
 .dlg__x:hover { color: var(--tm-sys-color-on-surface); border-color: var(--tm-sys-color-outline); }
 .dlg__x:focus-visible { outline: 2px solid var(--tm-sys-color-focus); outline-offset: 1px; }
 .dlg__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--tm-sys-space-5); }
-.dlg__wait { margin: 0; }
+.dlg__wait { display: grid; gap: 10px; }
+.dlg__b-title { width: min(420px, 70%); height: 26px; }
+.dlg__b-sub { width: min(260px, 45%); }
+.dlg__b-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: var(--tm-sys-space-4); margin-top: var(--tm-sys-space-4); }
+.dlg__b-card { height: 300px; border-radius: var(--tm-sys-shape-corner); opacity: .5; }
 .dlg__foot { flex: none; border-top: 1px solid var(--tm-sys-color-outline-variant); background: var(--tm-sys-elevation-2-bg); padding: 12px var(--tm-sys-space-5); }
 .dlg__foot:empty { display: none; }
 @media (max-width: 600px) {

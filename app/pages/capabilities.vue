@@ -2,7 +2,7 @@
 import { CAPS } from '~/content/capabilities'
 useSeoMeta({ title: 'Capabilities', description: 'What we do, what you receive, and the technical standard it arrives at. Photography, film, documentary and retainers for organisations in Zambia.' })
 
-import type { Rate } from '~/components/RateList.vue'
+import type { Rate } from '~/components/sections/RateList.vue'
 /* The same nine anchors as before, grouped so the list scans by service. */
 const anchors: { k: string; rows: Rate[] }[] = [
   { k: 'Photography', rows: [

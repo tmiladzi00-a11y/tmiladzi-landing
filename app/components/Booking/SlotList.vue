@@ -10,14 +10,21 @@ const props = withDefaults(defineProps<{
   taken?: string[]
   /** Availability not answered yet: nothing selectable. */
   waiting?: boolean
-}>(), { taken: () => [] })
+  /** Wording for staff, where the client's would not fit. */
+  hint?: string
+  takenNote?: string
+}>(), {
+  taken: () => [],
+  hint: 'Choose when you would like us to start. We confirm how long the session runs when we accept your booking.',
+  takenNote: 'crossed hours are already booked',
+})
 const emit = defineEmits<{ 'update:start': [t: string] }>()
 </script>
 
 <template>
   <fieldset class="slots-fs">
     <legend class="h4 slots__h">Start time</legend>
-    <p class="muted slots__hint">Choose when you would like us to start. We confirm how long the session runs when we accept your booking.</p>
+    <p class="muted slots__hint">{{ hint }}</p>
     <div class="slots" :class="{ 'slots--wait': waiting }" :aria-busy="waiting">
       <button
         v-for="t in slots" :key="t" type="button" class="slot"
@@ -28,7 +35,7 @@ const emit = defineEmits<{ 'update:start': [t: string] }>()
       >{{ t }}</button>
     </div>
     <p class="mono slots__note" aria-live="polite">
-      <template v-if="props.start"><strong class="slots__pick">Starting at {{ props.start }}</strong> · </template>{{ STUDIO_TZ_LABEL }}<template v-if="taken.length"> · crossed hours are already booked</template>
+      <template v-if="props.start"><strong class="slots__pick">Starting at {{ props.start }}</strong> · </template>{{ STUDIO_TZ_LABEL }}<template v-if="taken.length"> · {{ takenNote }}</template>
     </p>
   </fieldset>
 </template>

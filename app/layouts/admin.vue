@@ -16,6 +16,11 @@ useHead({ titleTemplate: (t) => (t ? `${t} — Tmiladzi CMS` : 'Tmiladzi CMS'), 
 
 <template>
   <div class="adm">
+    <!-- between admin pages: a thin copper bar while the next one loads.
+         Admin pages turn the site's view transitions off (viewTransition: false
+         in each page's meta): a view transition freezes the screen on the old
+         page until the new one has its data, so this bar could never show. -->
+    <NuxtLoadingIndicator color="var(--tm-sys-color-secondary)" :height="2" :throttle="150" />
     <header class="adm__bar">
       <NuxtLink to="/admin" class="adm__brand"><img src="/favicon.svg" alt="Tmiladzi" width="28" height="28"> <span>CMS</span></NuxtLink>
       <nav class="adm__nav" aria-label="Admin">
@@ -38,6 +43,7 @@ useHead({ titleTemplate: (t) => (t ? `${t} — Tmiladzi CMS` : 'Tmiladzi CMS'), 
       </p>
       <slot v-else />
     </main>
+    <AdminToasts />
   </div>
 </template>
 

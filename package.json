@@ -6,6 +6,7 @@
     "build": "nuxt build",
     "cms:migrate": "wrangler d1 migrations apply DB --local -c wrangler.dev.jsonc",
     "cms:reset": "rm -rf .wrangler/state/v3/d1 && wrangler d1 migrations apply DB --local -c wrangler.dev.jsonc",
+    "cms:seed-test": "bun scripts/seed-test-bookings.ts",
     "og": "node scripts/og-image.mjs",
     "dev": "nuxt dev",
     "generate": "nuxt generate",

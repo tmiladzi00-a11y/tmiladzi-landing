@@ -13,6 +13,7 @@ interface BookingRow {
   heard: string; notes: string; terms_version: string; privacy_version: string; terms_fingerprint: string
   marketing_consent: number; accepted_at: string; created_at: string; decided_at: string | null
   decided_by: string | null; decision_note: string; deposit_paid_at: string | null; deposit_paid_by: string | null
+  rescheduled_at?: string | null; rescheduled_by?: string | null; rescheduled_from?: string | null
 }
 interface BlockRow { id: number; date: string; start: string; end: string; reason: string; created_by: string | null }
 
@@ -30,6 +31,7 @@ export function bookingFromRow(r: BookingRow): Booking {
     marketingConsent: !!r.marketing_consent, acceptedAt: r.accepted_at, createdAt: r.created_at,
     decidedAt: r.decided_at, decidedBy: r.decided_by, decisionNote: r.decision_note,
     depositPaidAt: r.deposit_paid_at ?? null, depositPaidBy: r.deposit_paid_by ?? null,
+    rescheduledAt: r.rescheduled_at ?? null, rescheduledBy: r.rescheduled_by ?? null, rescheduledFrom: r.rescheduled_from ?? null,
   }
 }
 
@@ -91,6 +93,14 @@ export async function setDepositPaid(db: D1, ref: string, paid: boolean, by: str
   const r = paid
     ? await db.prepare(`UPDATE bookings SET deposit_paid_at = datetime('now'), deposit_paid_by = ?2 WHERE ref = ?1 AND status = 'approved'`).bind(ref, by).run()
     : await db.prepare(`UPDATE bookings SET deposit_paid_at = NULL, deposit_paid_by = NULL WHERE ref = ?1 AND status = 'approved'`).bind(ref).run()
+  return !!r.meta?.changes
+}
+
+/** Move an accepted booking to another date and start, keeping its length and price. */
+export async function rescheduleBooking(db: D1, ref: string, d: { date: string; start: string; by: string; from: string }): Promise<boolean> {
+  const r = await db.prepare(`
+    UPDATE bookings SET date = ?2, start = ?3, rescheduled_at = datetime('now'), rescheduled_by = ?4, rescheduled_from = ?5
+    WHERE ref = ?1 AND status = 'approved'`).bind(ref, d.date, d.start, d.by, d.from).run()
   return !!r.meta?.changes
 }
 

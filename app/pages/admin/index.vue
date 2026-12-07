@@ -3,17 +3,15 @@ import type { PackageRecord } from '~/content/types'
 import { TIERS, TIER_LABEL } from '~/utils/catalog'
 import { fmtMoney } from '~/utils/money'
 
-definePageMeta({ layout: 'admin' })
+definePageMeta({ layout: 'admin', viewTransition: false }) // see layouts/admin.vue
 useHead({ title: 'Packages' })
 
 const { data: res, refresh } = await useAsyncData('admin-packages', () => adminCall<PackageRecord[]>('/api/admin/packages'))
 const list = computed(() => res.value?.data ?? [])
 const groups = computed(() => TIERS.map((tier) => ({ tier, label: TIER_LABEL[tier], items: list.value.filter((p) => p.tier === tier) })))
 const busy = ref('')
-/* a message handed over by the editor after publishing, unpublishing or deleting */
-const flash = useState('admin-flash', () => '')
-const msg = ref(flash.value)
-flash.value = ''
+const msg = ref('') // errors only; confirmations are toasts
+const toast = useToast()
 
 /* Order is one list across both tiers; moving swaps with the neighbour in the same tier. */
 async function move(p: PackageRecord, dir: -1 | 1) {
@@ -33,7 +31,8 @@ async function move(p: PackageRecord, dir: -1 | 1) {
 async function togglePublished(p: PackageRecord) {
   busy.value = p.id
   const r = await adminCall<PackageRecord>(`/api/admin/packages/${p.id}`, { method: 'PUT', body: { ...p, published: !p.published } })
-  msg.value = r.error ?? `${p.name} is ${p.published ? 'now a draft' : 'live on the booking page'}.`
+  msg.value = r.error ?? ''
+  if (!r.error) toast.success(`${p.name} is ${p.published ? 'now a draft' : 'live on the booking page'}.`)
   await refresh()
   busy.value = ''
 }
@@ -51,7 +50,7 @@ const when = (s?: string) => (s ? new Date(s.replace(' ', 'T') + 'Z').toLocaleSt
       <BaseButton variant="copper" to="/admin/packages/new" arrow>New package</BaseButton>
     </div>
     <p v-if="res?.error" class="err" role="alert">{{ res.error }}</p>
-    <p class="mono msg" role="status">{{ msg }}</p>
+    <p v-if="msg" class="err msg" role="alert">{{ msg }}</p>
 
     <section v-for="g in groups" :key="g.tier" class="tier" :aria-labelledby="`t-${g.tier}`">
       <h2 :id="`t-${g.tier}`" class="tier__h">{{ g.label }} <span>{{ g.items.length }}</span></h2>
@@ -83,7 +82,7 @@ const when = (s?: string) => (s ? new Date(s.replace(' ', 'T') + 'Z').toLocaleSt
 .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: var(--tm-sys-space-4); }
 .head__h { margin: 0; }
 .head__p { margin: var(--tm-sys-space-2) 0 0; max-width: 60ch; }
-.msg { min-height: 1.6em; margin: var(--tm-sys-space-4) 0 0; font-size: var(--tm-sys-type-data-size-sm); color: var(--tm-sys-color-primary-hover); }
+.msg { margin: var(--tm-sys-space-4) 0 0; }
 .tier { margin-top: var(--tm-sys-space-6); }
 .tier__h { margin: 0 0 var(--tm-sys-space-3); font-family: var(--tm-sys-type-data-family); font-size: var(--tm-sys-type-data-size-xs); font-weight: 500; letter-spacing: .16em; text-transform: uppercase; color: var(--tm-sys-color-secondary-hover); }
 .tier__h span { color: var(--tm-sys-color-on-surface-faint); margin-left: 6px; }

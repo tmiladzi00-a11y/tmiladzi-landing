@@ -21,14 +21,20 @@ const selected = ref(today)
 const gridStart = computed(() => addDays(cursor.value, -((cursor.value.getDay() + 6) % 7)))
 const range = computed(() => ({ from: iso(gridStart.value), to: iso(addDays(gridStart.value, 41)) }))
 
-const { data: res, refresh } = await useAsyncData('admin-calendar',
-  () => adminCall<CalendarEntry[]>(`/api/admin/calendar?from=${range.value.from}&to=${range.value.to}`),
-  { watch: [range] })
+/* not awaited: the month draws at once and breathes until its entries are in.
+   Each answer remembers its month, so a month is never shown with another's
+   entries, or as empty while it is still loading. */
+const rangeKey = computed(() => `${range.value.from}|${range.value.to}`)
+const { data: res, refresh } = useAsyncData('admin-calendar', async () => {
+  const key = rangeKey.value
+  return { ...(await adminCall<CalendarEntry[]>(`/api/admin/calendar?from=${range.value.from}&to=${range.value.to}`)), key }
+}, { watch: [range] })
+const loading = computed(() => res.value?.key !== rangeKey.value)
 defineExpose({ refresh })
 
 const byDate = computed(() => {
   const m = new Map<string, CalendarEntry[]>()
-  for (const e of res.value?.data ?? []) m.set(e.date, [...(m.get(e.date) ?? []), e])
+  for (const e of (loading.value ? null : res.value?.data) ?? []) m.set(e.date, [...(m.get(e.date) ?? []), e])
   return m
 })
 const cells = computed(() => Array.from({ length: 42 }, (_, i) => {
@@ -75,14 +81,14 @@ const summary = (c: { iso: string; entries: CalendarEntry[] }) => {
         <li><span class="sw sw--blocked" />Blocked</li>
       </ul>
     </div>
-    <p v-if="res?.error" class="err" role="alert">{{ res.error }}</p>
+    <p v-if="!loading && res?.error" class="err" role="alert">{{ res.error }}</p>
 
     <div class="bcal__dow" aria-hidden="true"><span v-for="d in DOW" :key="d">{{ d }}</span></div>
-    <div class="bcal__grid" role="group" :aria-label="`${MONTHS[cursor.getMonth()]} ${cursor.getFullYear()}`">
+    <div class="bcal__grid" :class="{ 'bcal__grid--wait': loading }" :aria-busy="loading" role="group" :aria-label="`${MONTHS[cursor.getMonth()]} ${cursor.getFullYear()}`">
       <button
-        v-for="c in cells" :key="c.iso" type="button" class="cell"
+        v-for="(c, i) in cells" :key="c.iso" type="button" class="cell"
         :class="{ 'cell--out': !c.inMonth, 'cell--today': c.iso === today, 'cell--sel': c.iso === selected, 'cell--past': c.iso < today }"
-        :aria-pressed="c.iso === selected" :aria-label="summary(c)" @click="pick(c.iso)"
+        :aria-pressed="c.iso === selected" :aria-label="summary(c)" :style="{ '--col': i % 7, '--row': Math.floor(i / 7) }" @click="pick(c.iso)"
       >
         <span class="cell__n">{{ c.day }}</span>
         <span v-for="e in c.entries.slice(0, 3)" :key="e.kind + e.key" class="ev" :class="`ev--${e.status}`" :title="`${when(e)} · ${e.label} (${STATUS[e.status]})`">
@@ -101,7 +107,8 @@ const summary = (c: { iso: string; entries: CalendarEntry[] }) => {
         <h3 class="day__h">{{ fmtDate(selected) }}</h3>
         <button v-if="selected >= today" type="button" class="nb nb--text" @click="emit('block', selected)">Block time this day</button>
       </div>
-      <p v-if="!dayEntries.length" class="muted day__none">Nothing booked or blocked.</p>
+      <p v-if="loading" class="mono day__wait" role="status"><i class="day__dot" />Loading this month…</p>
+      <p v-else-if="!dayEntries.length" class="muted day__none">Nothing booked or blocked.</p>
       <ul v-else class="day__list">
         <li v-for="e in dayEntries" :key="e.kind + e.key" class="item" :class="`item--${e.status}`">
           <span class="mono item__time">{{ when(e) }}</span>
@@ -166,6 +173,13 @@ const summary = (c: { iso: string; entries: CalendarEntry[] }) => {
 .day__head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--tm-sys-space-3); }
 .day__h { margin: 0; font-family: var(--tm-sys-type-display-family); font-size: 18px; font-weight: 700; }
 .day__none { margin: var(--tm-sys-space-3) 0 0; font-size: 14.5px; }
+/* loading a month: the grid keeps its shape and breathes in a diagonal wave */
+.bcal__grid--wait .cell { animation: wait 1.4s var(--tm-sys-motion-easing-standard) infinite; animation-delay: calc((var(--col, 0) + var(--row, 0)) * 60ms); }
+.bcal__grid--wait .cell__n { color: var(--tm-sys-color-on-surface-faint); }
+.day__wait { display: flex; align-items: center; gap: 8px; margin: var(--tm-sys-space-3) 0 0; font-size: 10.5px; letter-spacing: .08em; color: var(--tm-sys-color-primary-hover); }
+.day__dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; animation: wait 1.4s var(--tm-sys-motion-easing-standard) infinite; }
+@keyframes wait { 0%, 100% { opacity: .4; } 50% { opacity: .9; } }
+@media (prefers-reduced-motion: reduce) { .bcal__grid--wait .cell, .day__dot { animation: none; } .bcal__grid--wait .cell { opacity: .6; } }
 .day__list { list-style: none; margin: var(--tm-sys-space-3) 0 0; padding: 0; display: grid; gap: 6px; }
 .item { display: grid; grid-template-columns: 170px minmax(0, 1fr) auto; gap: var(--tm-sys-space-3); align-items: center; padding: 8px 12px; border-radius: var(--tm-sys-shape-corner); border-left: 3px solid; font-size: 14.5px; }
 .item--approved { border-left-color: var(--tm-sys-color-primary); background: var(--tm-sys-color-primary-tint); }

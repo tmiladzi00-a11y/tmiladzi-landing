@@ -2,15 +2,13 @@
 /* A booking on its own page: where the studio's "Accept or decline" email
    links, and the target for links from the calendar and the other lists.
    The Waiting list opens the same view in a dialog instead. */
-definePageMeta({ layout: 'admin' })
+definePageMeta({ layout: 'admin', viewTransition: false }) // see layouts/admin.vue
 
 const bookingRef = String(useRoute().params.ref)
 useHead({ title: bookingRef })
 
-/* after a decision: back to the calendar, with the outcome as the message */
-const flash = useState('admin-flash', () => '')
-function done(message: string) {
-  flash.value = message
+/* after a decision: back to the calendar (the outcome shows as a toast) */
+function done() {
   return navigateTo({ path: '/admin/bookings', query: { view: 'calendar' } })
 }
 </script>

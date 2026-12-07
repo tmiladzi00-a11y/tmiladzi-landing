@@ -13,6 +13,19 @@ export default defineNuxtConfig({
     '~/assets/css/base.css',
   ],
   typescript: { strict: true, typeCheck: false },
+  // Component folders. PascalCase folders are features and prefix their
+  // names (Admin/Dialog.vue is <AdminDialog>). The lowercase ones only group
+  // shared pieces and keep plain names (ui/BaseButton.vue is <BaseButton>):
+  //   ui/        small building blocks used everywhere
+  //   form/      fields, rows, tick boxes and the brief form
+  //   sections/  page sections and content blocks
+  // They are listed first so the catch-all below does not prefix them.
+  components: [
+    { path: '~/components/ui', pathPrefix: false },
+    { path: '~/components/form', pathPrefix: false },
+    { path: '~/components/sections', pathPrefix: false },
+    '~/components',
+  ],
   // Component styles ride inside the HTML: one fewer render-blocking
   // round trip per component on a slow link.
   features: { inlineStyles: true },

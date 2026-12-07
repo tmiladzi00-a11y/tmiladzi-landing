@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { studioMs, overlaps, dayAvailability, bookedRanges, sampleBusy } from '~/utils/availability'
+import { studioMs, overlaps, dayAvailability, bookedRanges, sampleBusy, dayEntries } from '~/utils/availability'
 import { SLOTS, DAY_END } from '~/content/services'
 
 const D = '2026-10-10'
@@ -67,5 +67,24 @@ describe('preview data', () => {
     const b = sampleBusy(new Date(2026, 9, 1))
     expect(b.length).toBeGreaterThan(10)
     for (const x of b) expect(x.e).toBeGreaterThan(x.s)
+  })
+})
+
+describe('dayEntries (what staff see on a day)', () => {
+  it('lists the day earliest first, clipped to the day, with blocks marked', () => {
+    const busy = [
+      { ...at('14:00', '16:00'), kind: 'booking' as const, label: 'TM-B' },
+      { ...at('09:00', '10:00'), kind: 'block' as const, label: 'Blocked: dentist' },
+      { s: studioMs('2026-10-09', '20:00'), e: studioMs(D, '02:00'), kind: 'booking' as const, label: 'TM-LATE' },
+      { ...at('09:00', '10:00', '2026-10-11'), kind: 'booking' as const, label: 'TM-NEXT' },
+    ]
+    expect(dayEntries(busy, D).map((x) => [x.when, x.label, x.block])).toEqual([
+      ['00:00 – 02:00', 'TM-LATE', false],
+      ['09:00 – 10:00', 'Blocked: dentist', true],
+      ['14:00 – 16:00', 'TM-B', false],
+    ])
+  })
+  it('a block to midnight reads 24:00', () => {
+    expect(dayEntries([{ ...at('00:00', '24:00'), kind: 'block', label: 'Closed' }], D)[0]!.when).toBe('00:00 – 24:00')
   })
 })

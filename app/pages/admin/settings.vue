@@ -3,7 +3,7 @@ import type { BookingSettings } from '~/content/types'
 import { useEventListener } from '@vueuse/core'
 import { checkSettings, hourlySlots, type Errors } from '~/utils/catalog'
 
-definePageMeta({ layout: 'admin' })
+definePageMeta({ layout: 'admin', viewTransition: false }) // see layouts/admin.vue
 useHead({ title: 'Booking page' })
 
 const HOURS = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, '0') + ':00')
@@ -44,33 +44,29 @@ useEventListener('beforeunload', (e: BeforeUnloadEvent) => { if (dirty.value) e.
 /* ---------- email: is it switched on, and does it actually send? ---------- */
 const { data: me } = await useAdminMe()
 const testing = ref(false)
-const testResult = ref<{ ok: boolean; text: string } | null>(null)
+const testErr = ref('') // a sent test shows as a toast
 async function sendTest() {
-  testing.value = true; testResult.value = null
+  testing.value = true; testErr.value = ''
   const r = await adminCall<{ to: string; sent: boolean; reason?: string; detail?: string }>('/api/admin/test-email', { method: 'POST' })
   testing.value = false
   const d = r.data
-  if (r.error || !d) { testResult.value = { ok: false, text: r.error || 'The test could not be run.' }; return }
-  if (d.sent) { testResult.value = { ok: true, text: `Sent to ${d.to}. Check that inbox, and its spam folder the first time.` }; return }
+  if (r.error || !d) { testErr.value = r.error || 'The test could not be run.'; return }
+  if (d.sent) { toast.success(`Test email sent to ${d.to}. Check that inbox, and its spam folder the first time.`); return }
   const why = d.detail ?? ''
-  testResult.value = {
-    ok: false,
-    text: d.reason === 'not-configured'
+  testErr.value = d.reason === 'not-configured'
       ? 'No Resend key is reaching the site. Add NUXT_RESEND_API_KEY as a Secret on the Cloudflare Pages project, then redeploy.'
       : /domain|verif/i.test(why)
         ? `Resend refused: ${why}. Finish verifying tmiladzi.com in Resend → Domains (its DNS records go in Cloudflare DNS).`
         : /api key|unauthori|forbidden/i.test(why)
           ? `Resend refused the key: ${why}. Create a new key in Resend (Sending access) and replace the secret.`
-          : `Could not send: ${why || d.reason}.`,
-  }
+          : `Could not send: ${why || d.reason}.`
 }
 
-const msg = ref('')
+const toast = useToast()
 const formErr = ref('')
 const saving = ref(false)
 
 async function save() {
-  msg.value = ''
   submitted.value = true
   if (!check.value.ok) {
     nextTick(() => document.querySelector<HTMLElement>('.ed .field--bad input, .ed .field--bad select, .ed .field--bad textarea')?.focus())
@@ -83,7 +79,7 @@ async function save() {
   snapshot.value = JSON.stringify(form)
   submitted.value = false
   touched.clear()
-  msg.value = 'Saved. The booking page shows it now.'
+  toast.success('Saved. The booking page shows it now.')
 }
 </script>
 
@@ -136,7 +132,6 @@ async function save() {
       <div class="foot">
         <p v-if="formErr" class="err" role="alert">{{ formErr }}</p>
         <p v-else-if="submitted && !check.ok" class="err" role="alert">Fix the highlighted fields to save.</p>
-        <p v-else-if="msg && !dirty" class="mono ok" role="status">{{ msg }}</p>
         <p v-else-if="dirty" class="mono pending">Unsaved changes</p>
         <div><BaseButton variant="copper" type="submit" :disabled="saving">{{ saving ? 'Saving…' : 'Save changes' }}</BaseButton></div>
       </div>
@@ -150,7 +145,7 @@ async function save() {
       </dl>
       <p class="muted sec__p">Booking requests and briefs go to the studio inbox; clients get their receipts and decisions at the address they gave.</p>
       <div><BaseButton :disabled="testing" @click="sendTest">{{ testing ? 'Sending…' : 'Send a test email' }}</BaseButton></div>
-      <p v-if="testResult" :class="testResult.ok ? 'mono ok' : 'err'" role="status">{{ testResult.text }}</p>
+      <p v-if="testErr" class="err" role="alert">{{ testErr }}</p>
     </section>
   </div>
 </template>
@@ -163,13 +158,13 @@ async function save() {
 .sec__k { font-family: var(--tm-sys-type-data-family); font-size: var(--tm-sys-type-data-size-xs); letter-spacing: .16em; text-transform: uppercase; color: var(--tm-sys-color-secondary-hover); padding: 0 6px; }
 .blocks { margin: 0; font-size: var(--tm-sys-type-data-size-sm); color: var(--tm-sys-color-on-surface-faint); }
 .foot { display: grid; gap: var(--tm-sys-space-3); }
-.foot .err, .ok { margin: 0; }
-.ok, .pending { margin: 0; font-size: var(--tm-sys-type-data-size-sm); color: var(--tm-sys-color-primary-hover); }
+.foot .err { margin: 0; }
+.pending { margin: 0; font-size: var(--tm-sys-type-data-size-sm); color: var(--tm-sys-color-primary-hover); }
 .pending { color: var(--tm-sys-color-secondary-hover); }
 .mail { margin-top: var(--tm-sys-space-6); }
 .maild { margin: 0; display: grid; gap: 6px; }
 .maild div { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: var(--tm-sys-space-3); font-size: 14.5px; }
 .maild dt { font-family: var(--tm-sys-type-data-family); font-size: var(--tm-sys-type-data-size-xs); letter-spacing: .1em; text-transform: uppercase; color: var(--tm-sys-color-on-surface-faint); padding-top: 3px; }
 .maild dd { margin: 0; overflow-wrap: anywhere; }
-.mail .ok, .mail .err { margin: 0; }
+.mail .err { margin: 0; }
 </style>

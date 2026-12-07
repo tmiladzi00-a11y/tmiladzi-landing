@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Booking } from '~/utils/booking'
-import { approvalQuote, depositState, holdEndsAt, sessionRange } from '~/utils/booking'
+import { approvalQuote, clashes, depositState, holdEndsAt, sessionRange } from '~/utils/booking'
+import type { LabeledBusy } from '~/utils/availability'
 import type { Errors } from '~/utils/catalog'
 import { fmtDate } from '~/utils/dates'
 import { fmtMoney } from '~/utils/money'
@@ -10,15 +11,17 @@ import { fmtMoney } from '~/utils/money'
    the Waiting list. A decision is reported with "done", and whoever showed
    it decides what happens next. */
 const props = defineProps<{ bookingRef: string; inDialog?: boolean }>()
-const emit = defineEmits<{ done: [message: string] }>()
+const emit = defineEmits<{ done: [] }>()
+const toast = useToast()
 const bookingRef = props.bookingRef
 
+/** Something else that holds time: another accepted booking, or a block. */
 const { data: res, refresh } = await useAsyncData(`admin-booking-${bookingRef}`,
-  () => adminCall<{ booking: Booking; clashes: string[] }>(`/api/admin/bookings/${bookingRef}`))
+  () => adminCall<{ booking: Booking; clashes: string[]; busy: LabeledBusy[]; slots: string[] }>(`/api/admin/bookings/${bookingRef}`))
 const b = computed(() => res.value?.data?.booking)
 
 /* ---------- accept: the studio sets the start and how long it runs ---------- */
-const ap = reactive({ start: b.value?.start ?? '09:00', hours: b.value?.requestedHours ?? 1, note: '' })
+const ap = reactive({ date: b.value?.date ?? '', start: b.value?.start ?? '09:00', hours: b.value?.requestedHours ?? 1, note: '' })
 const preview = computed(() => {
   const x = b.value
   if (!x || !Number.isInteger(ap.hours) || ap.hours < 1) return null
@@ -40,19 +43,20 @@ const busy = ref('')
 /* the last accept tried, so "Accept anyway" repeats exactly that one */
 const lastAccept = ref<{ start: string; hours: number }>({ start: '', hours: 0 })
 
-/* ---------- accept, decline and cancel all email the client, so all confirm first ---------- */
-type Decision = 'approve' | 'decline' | 'cancel'
+/* ---------- accept, decline, reschedule and cancel all email the client, so all confirm first ---------- */
+type Decision = 'approve' | 'decline' | 'reschedule' | 'cancel'
 const confirming = ref<'' | Decision>('')
 const withMessage = ref(false)
 const CONFIRM = {
   approve: { title: 'Accept', go: 'Accept as is', goMsg: 'Accept and send message', withMsg: 'Accept with a message', busy: 'Accepting…', email: 'confirmation' },
   decline: { title: 'Decline', go: 'Decline', goMsg: 'Decline and send message', withMsg: 'Decline with a message', busy: 'Declining…', email: 'decline' },
+  reschedule: { title: 'Reschedule', go: 'Reschedule', goMsg: 'Reschedule and send message', withMsg: 'Reschedule with a message', busy: 'Moving…', email: 'reschedule' },
   cancel: { title: 'Cancel', go: 'Cancel booking', goMsg: 'Cancel and send message', withMsg: 'Cancel with a message', busy: 'Cancelling…', email: 'cancellation' },
 } as const
 const cf = computed(() => (confirming.value ? CONFIRM[confirming.value] : CONFIRM.approve))
 function openConfirm(kind: Decision) {
   const x = b.value!
-  Object.assign(ap, { start: x.start, hours: x.requestedHours, note: '' })
+  Object.assign(ap, { date: x.date, start: x.start, hours: x.requestedHours, note: '' })
   confirming.value = kind
   withMessage.value = false
   changing.value = false
@@ -65,7 +69,7 @@ watch(withMessage, (on) => { if (on) nextTick(() => document.getElementById('a-n
 /* in a dialog the actions sit in its footer */
 const footTarget = props.inDialog ? inject(DIALOG_FOOTER, '') : ''
 
-async function act(action: 'approve' | 'decline' | 'cancel', extra: Record<string, unknown> = {}) {
+async function act(action: Decision, extra: Record<string, unknown> = {}) {
   busy.value = action; err.value = ''
   const r = await adminCall<{ booking: Booking; mailed: boolean }>(`/api/admin/bookings/${bookingRef}`, { method: 'POST', body: { action, note: ap.note, ...extra } })
   busy.value = ''
@@ -75,10 +79,15 @@ async function act(action: 'approve' | 'decline' | 'cancel', extra: Record<strin
     err.value = r.error
     return
   }
-  const done = { approve: 'accepted', decline: 'declined', cancel: 'cancelled' }[action]
+  const done = action === 'reschedule'
+    ? `moved to ${fmtDate(r.data!.booking.date)}, ${r.data!.booking.start}`
+    : { approve: 'accepted', decline: 'declined', cancel: 'cancelled' }[action]
   confirming.value = ''
   refreshNuxtData(['admin-bookings', 'admin-calendar', 'admin-counts'])
-  emit('done', `${bookingRef} ${done}. ` + (r.data!.mailed ? `${r.data!.booking.name} has been emailed.` : `The email to ${r.data!.booking.name} could not be sent: let them know by WhatsApp.`))
+  const who = r.data!.booking.name
+  if (r.data!.mailed) toast.success(`${bookingRef} ${done}. ${who} has been emailed.`)
+  else toast.warn(`${bookingRef} ${done}, but the email to ${who} could not be sent: let them know by WhatsApp.`)
+  emit('done')
 }
 function accept(start: string, hours: number, override = false) {
   lastAccept.value = { start, hours }
@@ -86,23 +95,49 @@ function accept(start: string, hours: number, override = false) {
 }
 const acceptConfirmed = () => (changing.value ? accept(ap.start, ap.hours) : accept(b.value!.start, b.value!.requestedHours))
 const acceptAnyway = () => accept(lastAccept.value.start, lastAccept.value.hours, true)
+const reschedule = (override = false) => act('reschedule', { date: ap.date, start: ap.start, note: note(), override })
 function confirmed() {
   if (confirming.value === 'approve') return acceptConfirmed()
+  if (confirming.value === 'reschedule') return reschedule()
   if (confirming.value) return act(confirming.value, { note: note() })
 }
+const anyway = () => (confirming.value === 'reschedule' ? reschedule(true) : acceptAnyway())
+/* a new date or time clears the clash found for the old one */
+watch(() => [ap.date, ap.start], () => { if (confirming.value === 'reschedule') { clashWith.value = []; err.value = ''; errors.value = {} } })
 /* the session as it stands: confirmed hours once accepted */
 const session = computed(() => (b.value ? sessionRange(b.value.date, b.value.start, b.value.approvedHours ?? b.value.requestedHours) : ''))
+/* rescheduling keeps the length: where the booking would move to */
+const movedTo = computed(() => {
+  const x = b.value
+  if (!x || !/^\d{4}-\d{2}-\d{2}$/.test(ap.date) || !/^\d{2}:\d{2}$/.test(ap.start)) return ''
+  return `${fmtDate(ap.date)}, ${sessionRange(ap.date, ap.start, x.approvedHours ?? x.requestedHours)}`
+})
+/* what else holds time, and which start times leave room for this booking's length */
+const others = computed(() => res.value?.data?.busy ?? [])
+const slots = computed(() => res.value?.data?.slots ?? [])
+const length = computed(() => (b.value ? b.value.approvedHours ?? b.value.requestedHours : 1))
+const fits = (date: string, t: string) => !clashes(others.value, date, t, length.value).length
+const takenStarts = computed(() => (ap.date ? slots.value.filter((t) => !fits(ap.date, t)) : []))
+const noRoom = (date: string) => slots.value.every((t) => !fits(date, t))
+/* a new day can rule out the start already picked */
+watch(() => ap.date, () => { if (confirming.value === 'reschedule' && takenStarts.value.includes(ap.start)) ap.start = '' })
+const rescheduleReady = computed(() => !!ap.date && !!ap.start && fits(ap.date, ap.start) && !(ap.date === b.value?.date && ap.start === b.value?.start))
+
+/* "2026-12-20 09:00" as "Sun 20 December 2026, 09:00" */
+const movedFrom = computed(() => {
+  const [d, t] = (b.value?.rescheduledFrom ?? '').split(' ')
+  return d ? `${fmtDate(d)}${t ? ', ' + t : ''}` : ''
+})
 
 /* ---------- deposit: recorded by staff when the mobile money arrives ---------- */
 const deposit = computed(() => (b.value ? depositState(b.value) : 'none'))
 const holdEnds = computed(() => (b.value ? new Date(holdEndsAt(b.value)).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''))
-const depositMsg = ref('')
 async function setDeposit(paid: boolean) {
   busy.value = 'deposit'; err.value = ''
   const r = await adminCall(`/api/admin/bookings/${bookingRef}`, { method: 'POST', body: { action: paid ? 'deposit-paid' : 'deposit-unpaid' } })
   busy.value = ''
   if (r.error) { err.value = r.error; return }
-  depositMsg.value = paid ? 'Deposit recorded as received.' : 'Deposit marked as not received.'
+  toast.success(paid ? `${bookingRef}: deposit recorded as received.` : `${bookingRef}: deposit marked as not received.`)
   refreshNuxtData(['admin-bookings', 'admin-calendar', 'admin-counts'])
   await refresh()
 }
@@ -137,6 +172,7 @@ const waLink = computed(() => (b.value ? 'https://wa.me/' + b.value.phone.replac
           <h2 id="s-book" class="sec__k">The booking</h2>
           <dl class="dl">
             <div><dt>Date</dt><dd>{{ fmtDate(b.date) }}</dd></div>
+            <div v-if="b.rescheduledFrom"><dt>Moved</dt><dd>From {{ movedFrom }} · {{ stamp(b.rescheduledAt) }} by {{ b.rescheduledBy }}</dd></div>
             <div v-if="b.status === 'approved'"><dt>Time</dt><dd>{{ sessionRange(b.date, b.start, b.approvedHours ?? b.requestedHours) }} · {{ b.approvedHours }} h</dd></div>
             <div v-else><dt>Asked for</dt><dd>From {{ b.start }} · about {{ b.requestedHours }} h</dd></div>
             <div><dt>Package</dt><dd>{{ b.packageName }} · {{ b.package.cov }}</dd></div>
@@ -179,7 +215,7 @@ const waLink = computed(() => (b.value ? 'https://wa.me/' + b.value.phone.replac
         </section>
       </Teleport>
 
-      <AdminDialog :open="!!confirming" :title="`${cf.title} ${b.ref}`" size="narrow" @close="confirming = ''">
+      <AdminDialog :open="!!confirming" :title="`${cf.title} ${b.ref}`" :size="confirming === 'reschedule' ? 'wide' : 'narrow'" @close="confirming = ''">
         <div class="cf">
           <template v-if="confirming === 'approve'">
             <p class="cf__lead">{{ b.name }} is emailed the confirmed time, the total and how to pay the deposit.</p>
@@ -198,6 +234,28 @@ const waLink = computed(() => (b.value ? 'https://wa.me/' + b.value.phone.replac
             <p v-if="changing && preview?.changed" class="pv__note">The client sees the new total in their confirmation email.</p>
           </template>
           <p v-else-if="confirming === 'decline'" class="cf__lead">{{ b.name }} is emailed that you cannot take this one on, with a link to choose another date.</p>
+          <template v-else-if="confirming === 'reschedule'">
+            <p class="cf__lead">{{ b.name }} is emailed the new date and time. The length ({{ length }} h), price and deposit stay as they are.</p>
+            <div class="rs">
+              <div>
+                <BookingAvailabilityCalendar v-model="ap.date" :busy="others" :slots="slots" :is-full="noRoom" selected-label="New date" />
+                <p v-if="errors.date" class="err" role="alert">{{ errors.date }}</p>
+              </div>
+              <div class="rs__side">
+                <AdminDayBusy :date="ap.date" :busy="others" />
+                <BookingSlotList
+                  v-model:start="ap.start" :slots="slots" :taken="takenStarts"
+                  :hint="`It runs ${length} h, so a crossed time would overlap another booking.`"
+                  taken-note="crossed times would overlap"
+                />
+                <p v-if="errors.start" class="err" role="alert">{{ errors.start }}</p>
+              </div>
+            </div>
+            <dl class="pv">
+              <dt class="mono pv__k">Was</dt><dd class="pv__was">{{ fmtDate(b.date) }}, {{ session }}</dd>
+              <dt class="mono pv__k">Now</dt><dd>{{ movedTo || '—' }}</dd>
+            </dl>
+          </template>
           <template v-else>
             <p class="cf__lead">{{ b.name }} is emailed that the booking is cancelled. Its time becomes bookable again.</p>
             <dl class="pv">
@@ -212,8 +270,8 @@ const waLink = computed(() => (b.value ? 'https://wa.me/' + b.value.phone.replac
           <p v-if="err" class="err" role="alert">{{ err }}<template v-if="clashWith.length">: {{ clashWith.join('; ') }}</template></p>
 
           <div class="act__btns">
-            <BaseButton v-if="confirming === 'approve' && clashWith.length" variant="copper" :disabled="!!busy" @click="acceptAnyway">Accept anyway</BaseButton>
-            <BaseButton v-else variant="copper" :disabled="!!busy" autofocus @click="confirmed">
+            <BaseButton v-if="(confirming === 'approve' || confirming === 'reschedule') && clashWith.length" variant="copper" :disabled="!!busy" @click="anyway">{{ confirming === 'approve' ? 'Accept anyway' : 'Reschedule anyway' }}</BaseButton>
+            <BaseButton v-else variant="copper" :disabled="!!busy || (confirming === 'reschedule' && !rescheduleReady)" autofocus @click="confirmed">
               {{ busy ? cf.busy : withMessage ? cf.goMsg : confirming === 'approve' && changing ? 'Accept with these changes' : cf.go }}
             </BaseButton>
             <BaseButton v-if="!withMessage" :disabled="!!busy" @click="withMessage = true">{{ cf.withMsg }}</BaseButton>
@@ -228,21 +286,21 @@ const waLink = computed(() => (b.value ? 'https://wa.me/' + b.value.phone.replac
         <p v-if="deposit === 'paid'" class="dep__state">Received · recorded {{ stamp(b.depositPaidAt) }} by {{ b.depositPaidBy }}</p>
         <p v-else-if="deposit === 'overdue'" class="dep__state">Overdue: the 72-hour hold ended {{ holdEnds }}. Chase {{ b.name }}, or cancel to free the date.</p>
         <p v-else class="dep__state">Due by {{ holdEnds }} (72 hours from acceptance), by mobile money with reference {{ b.ref }}.</p>
-        <p v-if="depositMsg" class="mono ok" role="status">{{ depositMsg }}</p>
         <div class="act__btns">
           <BaseButton v-if="deposit !== 'paid' && !footTarget" variant="copper" :disabled="!!busy" @click="setDeposit(true)">{{ busy === 'deposit' ? 'Saving…' : 'Mark deposit received' }}</BaseButton>
-          <button v-else type="button" class="linkish" :disabled="!!busy" @click="setDeposit(false)">Mark as not received</button>
+          <button v-else-if="deposit === 'paid'" type="button" class="linkish" :disabled="!!busy" @click="setDeposit(false)">Mark as not received</button>
           <a class="linkish" :href="`${waLink}?text=${encodeURIComponent(`Hi ${b.name}, a reminder that the deposit of K${fmtMoney(b.deposit)} for ${fmtDate(b.date)} (${b.ref}) holds your date.`)}`" target="_blank" rel="noopener">Send a reminder on WhatsApp</a>
         </div>
       </section>
 
       <Teleport v-if="b.status === 'approved'" :to="footTarget || 'body'" :disabled="!footTarget" defer>
         <section class="act" :class="footTarget ? 'act--foot' : 'sec'" aria-labelledby="s-cancel">
-          <h2 id="s-cancel" class="sec__k" :class="{ 'sr-only': footTarget }">Cancel this booking</h2>
-          <p v-if="!footTarget" class="muted sec__p">Frees its time on the calendar and emails the client.</p>
+          <h2 id="s-cancel" class="sec__k" :class="{ 'sr-only': footTarget }">Reschedule or cancel</h2>
+          <p v-if="!footTarget" class="muted sec__p">Either emails the client. Cancelling frees its time on the calendar.</p>
           <p v-if="err && !confirming" class="err" role="alert">{{ err }}</p>
           <div class="act__bar">
             <span class="act__what">{{ session }} · {{ b.approvedHours }} h · {{ b.total ? 'K' + fmtMoney(b.total) : 'On request' }}</span>
+            <BaseButton :disabled="!!busy" @click="openConfirm('reschedule')">Reschedule</BaseButton>
             <BaseButton class="act__cancel" :disabled="!!busy" @click="openConfirm('cancel')">Cancel booking</BaseButton>
             <BaseButton v-if="footTarget && (deposit === 'due' || deposit === 'overdue')" variant="copper" :disabled="!!busy" @click="setDeposit(true)">{{ busy === 'deposit' ? 'Saving…' : 'Mark deposit received' }}</BaseButton>
           </div>
@@ -315,12 +373,16 @@ const waLink = computed(() => (b.value ? 'https://wa.me/' + b.value.phone.replac
 .act__bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--tm-sys-space-3); }
 .act__what { flex: 1 1 240px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14.5px; color: var(--tm-sys-color-on-surface-variant); }
 .act--foot .act__bar { flex-wrap: nowrap; }
-@media (max-width: 600px) { .act--foot .act__what { display: none; } .act--foot .act__bar > * { flex: 1 1 0; } }
+@media (max-width: 600px) { .act--foot .act__what { display: none; } .act--foot .act__bar { flex-wrap: wrap; } .act--foot .act__bar > * { flex: 1 1 auto; } }
+.pv__was { color: var(--tm-sys-color-on-surface-variant); font-weight: 400 !important; text-decoration: line-through; text-decoration-color: var(--tm-sys-color-outline); }
 .clash { font-family: var(--tm-sys-type-data-family); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; padding: 3px 8px; border-radius: var(--tm-sys-shape-corner-pill); color: var(--tm-sys-color-secondary-hover); border: 1px solid var(--tm-sys-color-secondary-container); background: var(--tm-sys-color-secondary-tint); cursor: help; }
 .cf { display: grid; gap: var(--tm-sys-space-4); }
 .cf__lead { margin: 0; font-size: 15px; }
 .cf__change { justify-self: start; }
 .cf__back { margin-left: auto; }
+.rs { display: grid; gap: var(--tm-sys-space-5) var(--tm-sys-space-6); grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); align-items: start; }
+.rs__side { display: grid; gap: var(--tm-sys-space-2); }
+.rs__side :deep(.slots-fs) { margin-top: var(--tm-sys-space-3); }
 .act__cancel:hover { --_line-hover: var(--tm-sys-color-error); --_fg-hover: var(--tm-sys-color-error); }
 .del:hover { color: var(--tm-sys-color-error); }
 .rec summary { cursor: pointer; font-size: var(--tm-sys-type-data-size-sm); color: var(--tm-sys-color-on-surface-faint); }
@@ -338,7 +400,6 @@ const waLink = computed(() => (b.value ? 'https://wa.me/' + b.value.phone.replac
 .dep--overdue .dep__state { color: var(--tm-sys-color-error); }
 .dep--paid { border-color: var(--tm-sys-color-primary-container); }
 .dep--paid .dep__state { color: var(--tm-sys-color-primary-hover); }
-.ok { margin: 0; font-size: var(--tm-sys-type-data-size-sm); color: var(--tm-sys-color-primary-hover); }
 .mbar { display: none; }
 @media (max-width: 760px) {
   .mbar {

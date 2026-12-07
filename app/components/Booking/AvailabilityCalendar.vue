@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { MONTHS, DOW, iso, fmtDate, startOfMonth, addMonths } from '~/utils/dates'
+import { MONTHS, DOW, iso, fmtDate, startOfMonth, addMonths, parseIso } from '~/utils/dates'
 import { dayAvailability, type Busy } from '~/utils/availability'
 
 /* A date has three states, read straight off the studio calendar and the
@@ -14,11 +14,17 @@ const props = defineProps<{
   horizon?: number
   /** The studio calendar has not answered yet: show the month as a skeleton. */
   loading?: boolean
+  /** A stricter test than "every hour taken", e.g. no start time leaves room for a long booking. */
+  isFull?: (date: string) => boolean
+  /** The legend's name for the chosen day. */
+  selectedLabel?: string
 }>()
 const emit = defineEmits<{ 'update:modelValue': [date: string] }>()
 
 const today = new Date(); today.setHours(0, 0, 0, 0)
-const cursor = ref(startOfMonth(today))
+/* open on the chosen date's month (a restored draft, a booking being moved) */
+const chosen = props.modelValue ? parseIso(props.modelValue) : null
+const cursor = ref(startOfMonth(chosen && chosen >= today ? chosen : today))
 const dir = ref(1)
 const horizon = computed(() => props.horizon ?? 13)
 
@@ -34,7 +40,7 @@ const cells = computed(() => {
     const s = iso(d)
     const past = d < today
     const a = past ? null : dayAvailability(props.busy, s, props.slots)
-    const blocked = a?.state === 'full'
+    const blocked = a?.state === 'full' || (!past && !!props.isFull?.(s))
     const partial = a?.state === 'partial'
     const status = past ? 'Past' : blocked ? 'Fully booked'
       : partial ? `Available, ${a!.free.length} of ${props.slots.length} hours open`
@@ -85,7 +91,7 @@ const monthKey = computed(() => cursor.value.getFullYear() * 12 + cursor.value.g
       <span><i class="swatch swatch--free" />Open</span>
       <span><i class="swatch swatch--part" />Some times taken</span>
       <span><i class="swatch swatch--blk" />Fully booked</span>
-      <span><i class="swatch swatch--sel" />Your date</span>
+      <span><i class="swatch swatch--sel" />{{ selectedLabel ?? 'Your date' }}</span>
     </div>
   </div>
 </template>

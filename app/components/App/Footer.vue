@@ -30,7 +30,7 @@ const legal = [
             Photography, film and documentary production for organisations that have to
             prove their impact. Kitwe, Copperbelt — working Zambia-wide.
           </p>
-          <SocialLinks class="foot__social" />
+          <AppSocialLinks class="foot__social" />
         </div>
         <nav class="foot__col" aria-labelledby="f-studio">
           <h2 id="f-studio" class="foot__h">Studio</h2>

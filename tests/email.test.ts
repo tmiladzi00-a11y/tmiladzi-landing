@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { SERVICES } from '~/content/services'
 import type { Booking } from '~/utils/booking'
 import { esc, renderEmail } from '../server/utils/emailLayout'
-import { studioNewBookingMail, clientReceivedMail, clientApprovedMail, clientClosedMail, formMail } from '../server/utils/bookingMail'
+import { studioNewBookingMail, clientReceivedMail, clientApprovedMail, clientClosedMail, clientRescheduledMail, formMail } from '../server/utils/bookingMail'
 
 const wedding = SERVICES.find((s) => s.id === 'wedding')!
 const booking = (over: Partial<Booking> = {}): Booking => ({
@@ -11,7 +11,8 @@ const booking = (over: Partial<Booking> = {}): Booking => ({
   total: 8500, deposit: 4250, depositPct: 50, tbq: false, deliveryText: '6 weeks',
   name: 'Mutale Banda', partner: '', email: 'mutale@example.com', phone: '0966 000 000', venue: '', region: 'Within the Copperbelt',
   guests: '', heard: '', notes: '', termsVersion: 'v1', privacyVersion: 'v1', termsFingerprint: '', marketingConsent: false,
-  acceptedAt: '', createdAt: '', decidedAt: null, decidedBy: null, decisionNote: '', ...over,
+  acceptedAt: '', createdAt: '', decidedAt: null, decidedBy: null, decisionNote: '',
+  depositPaidAt: null, depositPaidBy: null, rescheduledAt: null, rescheduledBy: null, rescheduledFrom: null, ...over,
 })
 
 describe('email layout', () => {
@@ -51,6 +52,21 @@ describe('booking emails', () => {
     expect(m.html).toContain('We are away that weekend.')
     expect(m.html).toContain('/booking')
     expect(m.text).toContain('cannot take it on')
+  })
+  it('a reschedule shows where the booking was and where it is now', () => {
+    const moved = booking({ status: 'approved', approvedHours: 4, date: '2026-12-20', start: '14:00', decidedAt: '2026-12-01 08:00:00' })
+    const m = clientRescheduledMail(moved, { date: '2026-12-12', start: '09:00' }, 'The venue asked us to move it.')
+    expect(m.subject).toBe('Your booking TM-KE6WCW has moved to Sun 20 December 2026')
+    expect(m.text).toContain('Sat 12 December 2026, 09:00 – 13:00')
+    expect(m.html).toContain('14:00 – 18:00 (4 hours)')
+    expect(m.html).toContain('The venue asked us to move it.')
+    expect(m.text).toContain('Use TM-KE6WCW as the payment reference')
+  })
+  it('a reschedule of a paid booking says the deposit moves with it', () => {
+    const paid = booking({ status: 'approved', approvedHours: 4, date: '2026-12-20', depositPaidAt: '2026-12-02 10:00:00', decidedAt: '2026-12-01 08:00:00' })
+    const m = clientRescheduledMail(paid, { date: '2026-12-12', start: '09:00' })
+    expect(m.text).toContain('has been received and moves with the booking')
+    expect(m.text).not.toContain('payment reference')
   })
   it('the studio email links to the admin', () => {
     expect(studioNewBookingMail(booking(), 'https://tmiladzi.com/admin/bookings/TM-KE6WCW').html).toContain('href="https://tmiladzi.com/admin/bookings/TM-KE6WCW"')

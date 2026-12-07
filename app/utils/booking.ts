@@ -87,6 +87,10 @@ export interface Booking {
   /** When staff recorded the deposit as received; null while it is due. */
   depositPaidAt: string | null
   depositPaidBy: string | null
+  /** The last time staff moved an accepted booking, who did, and where it was ("2026-12-20 09:00"). */
+  rescheduledAt: string | null
+  rescheduledBy: string | null
+  rescheduledFrom: string | null
 }
 
 /** What the admin calendar draws: a booking that holds or asks for time, or a block. */

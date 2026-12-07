@@ -2,7 +2,7 @@
   <a class="skip" href="#main">Skip to content</a>
   <AppHeader />
   <main id="main" class="main">
-    <SheetRail />
+    <AppSheetRail />
     <slot />
   </main>
   <AppFooter />

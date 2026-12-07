@@ -122,6 +122,15 @@ p { margin: 0 0 1em; max-width: 66ch; }
 }
 @media (min-width: 900px) { .bleed { padding: 0 var(--tm-sys-space-7); } }
 
+/* loading skeleton: a placeholder bar in the shape of what is coming, breathing
+   until it arrives. --i staggers a list of them. */
+.bone {
+  display: block; height: 10px; border-radius: 3px; background: var(--tm-sys-color-outline);
+  animation: bone-breathe 1.4s var(--tm-sys-motion-easing-standard) infinite; animation-delay: calc(var(--i, 0) * 120ms);
+}
+@keyframes bone-breathe { 0%, 100% { opacity: .35; } 50% { opacity: .8; } }
+@media (prefers-reduced-motion: reduce) { .bone { animation: none; opacity: .5; } }
+
 .hr { height: 1px; background: var(--tm-sys-color-outline-variant); border: 0; margin: var(--tm-sys-space-7) 0; }
 
 /* spacing helpers: the only utilities in the build */

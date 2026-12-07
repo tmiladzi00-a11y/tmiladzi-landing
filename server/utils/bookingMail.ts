@@ -1,5 +1,5 @@
 import type { Booking } from '../../app/utils/booking'
-import { momoLine, paymentLines, sessionRange } from '../../app/utils/booking'
+import { depositState, momoLine, paymentLines, sessionRange } from '../../app/utils/booking'
 import { SITE } from '../../app/content/site'
 import { fmtDate } from '../../app/utils/dates'
 import { fmtMoney } from '../../app/utils/money'
@@ -116,6 +116,43 @@ export function clientApprovedMail(b: Booking): BookingMail {
         { rows },
         ...(b.decisionNote ? [{ quote: { label: 'A note from the studio', text: b.decisionNote } } as EmailBlock] : []),
         paymentPanel(b, lead),
+        whatsapp,
+      ],
+    }),
+  }
+}
+
+/** The booking has moved: where it was, where it is now, and where the deposit stands. */
+export function clientRescheduledMail(b: Booking, from: { date: string; start: string }, note = ''): BookingMail {
+  const hours = b.approvedHours ?? b.requestedHours
+  const was = `${fmtDate(from.date)}, ${sessionRange(from.date, from.start, hours)}`
+  const rows: [string, string][] = [
+    ['Reference', b.ref], ['Was', was],
+    ['Now', fmtDate(b.date)], ['Time', `${sessionRange(b.date, b.start, hours)} (${hoursLabel(hours)})`],
+  ]
+  const dep = depositState(b)
+  const depositLine = dep === 'paid' ? `Your deposit of ${k(b.deposit)} has been received and moves with the booking.`
+    : dep === 'none' ? '' : 'Your deposit is still due. Pay it to hold the new date:'
+  const lead = `Your booking ${b.ref} has moved to ${fmtDate(b.date)}.`
+  return {
+    subject: `Your booking ${b.ref} has moved to ${fmtDate(b.date)}`,
+    text: signoff([
+      `Dear ${b.name},`, '',
+      lead + ' Everything else stays the same:', '',
+      ...rows.map(([l, v]) => `${l.padEnd(10)}: ${v}`),
+      ...(note ? ['', note] : []),
+      ...(dep === 'paid' ? ['', depositLine] : dep !== 'none' ? ['', ...paymentLines(SITE.momo, b.ref, b.deposit)] : []),
+    ]).join('\n'),
+    html: renderEmail({
+      eyebrow: 'Booking moved', tone: 'copper',
+      title: `Now on ${fmtDate(b.date)}.`,
+      preheader: `${sessionRange(b.date, b.start, hours)}. Was ${was}.`,
+      blocks: [
+        { p: `Dear ${b.name},` },
+        { p: lead + ' Everything else stays the same:' },
+        { rows },
+        ...(note ? [{ quote: { label: 'A note from the studio', text: note } } as EmailBlock] : []),
+        ...(dep === 'paid' ? [{ p: depositLine } as EmailBlock] : dep !== 'none' ? [paymentPanel(b, depositLine)] : []),
         whatsapp,
       ],
     }),

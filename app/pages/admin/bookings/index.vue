@@ -4,9 +4,10 @@ import { depositState, sessionRange } from '~/utils/booking'
 import { refDebounced } from '@vueuse/core'
 import type { Errors } from '~/utils/catalog'
 import { fmtDate } from '~/utils/dates'
+import { studioMs, type LabeledBusy } from '~/utils/availability'
 import { fmtMoney } from '~/utils/money'
 
-definePageMeta({ layout: 'admin' })
+definePageMeta({ layout: 'admin', viewTransition: false }) // see layouts/admin.vue
 useHead({ title: 'Bookings' })
 
 type View = 'calendar' | 'pending' | 'deposit' | 'upcoming' | 'past' | 'closed'
@@ -19,19 +20,22 @@ const search = ref('')
 const q = refDebounced(computed(() => search.value.trim()), 300)
 const searching = computed(() => q.value.length >= 2)
 
-/* the calendar tab still loads the waiting list: its counts are the tab badges */
-const { data: res, refresh } = await useAsyncData('admin-bookings',
-  () => adminCall<{ bookings: Booking[]; counts: { pending: number; deposit: number; overdue: number }; clash: Record<string, string[]> }>(
-    `/api/admin/bookings?view=${view.value === 'calendar' ? 'pending' : view.value}` + (searching.value ? `&q=${encodeURIComponent(q.value)}` : '')),
-  { watch: [view, q] })
+/* the calendar tab still loads the waiting list: its counts are the tab badges.
+   Each answer remembers which tab and search it is for, so another tab's rows
+   are never shown under this one while it loads. */
+const listKey = computed(() => `${view.value === 'calendar' ? 'pending' : view.value}|${searching.value ? q.value : ''}`)
+const { data: res, refresh } = await useAsyncData('admin-bookings', async () => {
+  const key = listKey.value
+  const r = await adminCall<{ bookings: Booking[]; counts: { pending: number; deposit: number; overdue: number }; clash: Record<string, string[]> }>(
+    `/api/admin/bookings?view=${view.value === 'calendar' ? 'pending' : view.value}` + (searching.value ? `&q=${encodeURIComponent(q.value)}` : ''))
+  return { ...r, key }
+}, { watch: [view, q] })
+const listLoading = computed(() => res.value?.key !== listKey.value)
 const list = computed(() => res.value?.data?.bookings ?? [])
 const counts = computed(() => res.value?.data?.counts)
 const badge = (v: View) => (v === 'pending' ? counts.value?.pending : v === 'deposit' ? counts.value?.deposit : 0)
 
-/* a message handed over by the booking page after a decision */
-const flash = useState('admin-flash', () => '')
-const msg = ref(flash.value)
-flash.value = ''
+const toast = useToast()
 
 const when = (b: Booking) => b.status === 'approved' && b.approvedHours
   ? sessionRange(b.date, b.start, b.approvedHours)
@@ -46,9 +50,8 @@ function openRow(e: MouseEvent, ref: string) {
   e.preventDefault()
   openRef.value = ref
 }
-async function decided(message: string) {
+async function decided() {
   openRef.value = ''
-  msg.value = message
   await refreshNuxtData(['admin-bookings', 'admin-counts', 'admin-calendar'])
 }
 watch(view, () => { openRef.value = '' })
@@ -57,10 +60,30 @@ watch(view, () => { openRef.value = '' })
 const blocking = ref(false)
 const { data: blocksRes, refresh: refreshBlocks } = await useAsyncData('admin-blocks', () => adminCall<Block[]>('/api/admin/blocks'))
 const blocks = computed(() => blocksRes.value?.data ?? [])
-const bf = reactive({ date: '', allDay: true, start: '09:00', end: '17:00', reason: '' })
+const bf = reactive({ date: '', allDay: true, start: '', end: '', reason: '' })
 const blockErr = ref<Errors>({})
 const blockFormErr = ref('')
 const adding = ref(false)
+
+/* what already holds time, so a block never lands on a booking */
+const { data: busyRes, refresh: refreshBusy, status: busyStatus } = await useAsyncData('admin-busy',
+  () => adminCall<{ busy: LabeledBusy[]; hours: string[] }>('/api/admin/busy'), { immediate: false })
+const busy = computed(() => busyRes.value?.data?.busy ?? [])
+const hours = computed(() => busyRes.value?.data?.hours ?? [])
+const HOUR = 3_600_000
+const heldHours = computed(() => (bf.date
+  ? hours.value.filter((h) => { const s = studioMs(bf.date, h); return busy.value.some((x) => x.s < s + HOUR && x.e > s) })
+  : []))
+/* a day off is refused over a booking; over another block it is fine */
+const dayBooked = computed(() => {
+  if (!bf.date) return []
+  const s = studioMs(bf.date, '00:00')
+  return busy.value.filter((x) => x.kind === 'booking' && x.s < s + 24 * HOUR && x.e > s)
+})
+watch(() => bf.date, () => {
+  if (bf.start && heldHours.value.some((h) => h >= bf.start && h < bf.end)) { bf.start = ''; bf.end = '' }
+})
+const blockReady = computed(() => !!bf.date && (bf.allDay ? !dayBooked.value.length : !!bf.start && !!bf.end))
 
 async function addBlock() {
   adding.value = true
@@ -71,15 +94,16 @@ async function addBlock() {
   adding.value = false
   if (r.error) { blockErr.value = r.fields ?? {}; blockFormErr.value = r.error; return }
   blockErr.value = {}; blockFormErr.value = ''
-  msg.value = `Blocked ${fmtDate(bf.date)}, ${bf.allDay ? 'all day' : `${bf.start} – ${bf.end}`}.`
+  toast.success(`Blocked ${fmtDate(bf.date)}, ${bf.allDay ? 'all day' : `${bf.start} – ${bf.end}`}.`)
   bf.reason = ''; bf.date = ''
   blocking.value = false
-  await Promise.all([refreshBlocks(), cal.value?.refresh()])
+  bf.start = ''; bf.end = ''
+  await Promise.all([refreshBlocks(), refreshBusy(), cal.value?.refresh()])
 }
 async function removeBlock(b: Block) {
   const r = await adminCall(`/api/admin/blocks/${b.id}`, { method: 'DELETE' })
   blockFormErr.value = r.error ?? ''
-  await Promise.all([refreshBlocks(), cal.value?.refresh()])
+  await Promise.all([refreshBlocks(), refreshBusy(), cal.value?.refresh()])
 }
 /* "Block time this day" on the calendar opens the form with that day filled in */
 const cal = ref<{ refresh: () => Promise<void> } | null>(null)
@@ -87,6 +111,7 @@ function openBlock(date = '') {
   bf.date = date
   blockErr.value = {}; blockFormErr.value = ''
   blocking.value = true
+  refreshBusy()
 }
 const blockTime = (b: Block) => (b.start === '00:00' && b.end === '24:00' ? 'All day' : `${b.start} – ${b.end}`)
 </script>
@@ -96,7 +121,6 @@ const blockTime = (b: Block) => (b.start === '00:00' && b.end === '24:00' ? 'All
     <h1 class="display h3 h">Bookings</h1>
     <p class="muted p">Requests from the booking page wait here until you accept or decline them. Accepting one
       sets how long the session runs and takes that time off the calendar. Pick a day on the calendar to see its schedule.</p>
-    <p class="mono msg" role="status">{{ msg }}</p>
 
     <nav class="tabs" aria-label="Bookings">
       <NuxtLink v-for="[v, label] in VIEWS" :key="v" :to="{ query: { view: v } }" class="tab" :class="{ 'tab--on': view === v }" :aria-current="view === v ? 'page' : undefined">
@@ -106,11 +130,18 @@ const blockTime = (b: Block) => (b.start === '00:00' && b.end === '24:00' ? 'All
     <div class="find">
       <label for="find" class="sr-only">Search bookings</label>
       <input id="find" v-model="search" type="search" placeholder="Search by name, phone, email or reference" autocomplete="off">
-      <span v-if="searching" class="mono find__n" role="status">{{ list.length }} found</span>
+      <span v-if="searching" class="mono find__n" role="status">{{ listLoading ? 'Searching…' : `${list.length} found` }}</span>
       <BaseButton size="sm" class="find__block" @click="openBlock()">Block time</BaseButton>
     </div>
 
     <AdminBookingCalendar v-if="view === 'calendar' && !searching" ref="cal" @block="openBlock" @open="openRef = $event" />
+    <ul v-else-if="listLoading" class="rows rows--wait" aria-busy="true" aria-label="Loading bookings">
+      <li v-for="i in 4" :key="i" class="bkrow" :style="{ '--i': i }">
+        <span class="bkrow__main"><i class="bone bone--xs" /><i class="bone bone--lg" /><i class="bone bone--md" /></span>
+        <i class="bone bone--sm" />
+        <i class="bone bone--chip" />
+      </li>
+    </ul>
     <p v-else-if="res?.error" class="err" role="alert">{{ res.error }}</p>
     <p v-else-if="!list.length" class="muted empty">{{ searching ? `No bookings match “${q}”.` : view === 'pending' ? 'Nothing waiting. New requests appear here.' : view === 'deposit' ? 'No deposits outstanding.' : 'Nothing here yet.' }}</p>
     <ul v-else class="rows">
@@ -133,24 +164,32 @@ const blockTime = (b: Block) => (b.start === '00:00' && b.end === '24:00' ? 'All
       <AdminBookingDetail :key="openRef" :booking-ref="openRef" in-dialog @done="decided" />
     </AdminDialog>
 
-    <AdminDialog :open="blocking" title="Block time" size="narrow" @close="blocking = false">
+    <AdminDialog :open="blocking" title="Block time" @close="blocking = false">
       <div class="blocks">
-        <p class="muted sec__p">For bookings taken by phone, and days the studio is closed. Blocked time cannot be booked on the site.</p>
-        <form class="bform" novalidate @submit.prevent="addBlock">
-          <FormField id="b-date" label="Date" :error="blockErr.date">
-            <input id="b-date" v-model="bf.date" type="date" :autofocus="!bf.date">
-          </FormField>
-          <label class="tick"><input v-model="bf.allDay" type="checkbox"> All day</label>
-          <template v-if="!bf.allDay">
-            <FormField id="b-start" label="From" :error="blockErr.start"><input id="b-start" v-model="bf.start" type="time" step="1800"></FormField>
-            <FormField id="b-end" label="Until" :error="blockErr.end"><input id="b-end" v-model="bf.end" type="time" step="1800"></FormField>
-          </template>
-          <FormField id="b-reason" label="Note (staff only)" class="bform__reason">
-            <input id="b-reason" v-model="bf.reason" :autofocus="!!bf.date" placeholder="e.g. Phone booking: Banda wedding">
-          </FormField>
-          <BaseButton variant="copper" type="submit" :disabled="adding">{{ adding ? 'Blocking…' : 'Block it' }}</BaseButton>
+        <p class="muted sec__p">For bookings taken by phone, and days the studio is closed. Blocked time cannot be booked on the site,
+          and a block cannot go over a confirmed booking.</p>
+        <form class="bpick" novalidate @submit.prevent="addBlock">
+          <div>
+            <BookingAvailabilityCalendar v-model="bf.date" :busy="busy" :slots="hours" :loading="busyStatus === 'pending' && !busyRes" selected-label="To block" />
+            <p v-if="blockErr.date" class="err" role="alert">{{ blockErr.date }}</p>
+          </div>
+          <div class="bpick__side">
+            <AdminDayBusy :date="bf.date" :busy="busy" />
+            <div class="seg" role="radiogroup" aria-label="How much of the day">
+              <button type="button" role="radio" class="seg__b" :aria-checked="bf.allDay" @click="bf.allDay = true">All day</button>
+              <button type="button" role="radio" class="seg__b" :aria-checked="!bf.allDay" @click="bf.allDay = false">Some hours</button>
+            </div>
+            <p v-if="bf.allDay && dayBooked.length" class="err" role="alert">
+              {{ dayBooked.map((x) => x.label.split(' · ')[0]).join(', ') }} {{ dayBooked.length === 1 ? 'is' : 'are' }} booked that day, so it cannot be blocked whole. Block the hours around {{ dayBooked.length === 1 ? 'it' : 'them' }} instead.
+            </p>
+            <AdminHourRange v-if="!bf.allDay" v-model:from="bf.start" v-model:until="bf.end" :hours="hours" :taken="heldHours" legend="Which hours" />
+            <FormField id="b-reason" label="Note (staff only)">
+              <input id="b-reason" v-model="bf.reason" placeholder="e.g. Phone booking: Banda wedding">
+            </FormField>
+            <div><BaseButton variant="copper" type="submit" :disabled="adding || !blockReady">{{ adding ? 'Blocking…' : 'Block it' }}</BaseButton></div>
+            <p v-if="blockFormErr" class="err" role="alert">{{ blockFormErr }}</p>
+          </div>
         </form>
-        <p v-if="blockFormErr" class="err">{{ blockFormErr }}</p>
         <h3 v-if="blocks.length" class="sec__k blocks__k">Coming up</h3>
         <ul v-if="blocks.length" class="blist">
           <li v-for="b in blocks" :key="b.id">
@@ -167,7 +206,6 @@ const blockTime = (b: Block) => (b.start === '00:00' && b.end === '24:00' ? 'All
 <style scoped>
 .h { margin: 0; }
 .p { margin: var(--tm-sys-space-2) 0 0; max-width: 70ch; }
-.msg { min-height: 1.6em; margin: var(--tm-sys-space-4) 0 0; font-size: var(--tm-sys-type-data-size-sm); color: var(--tm-sys-color-primary-hover); }
 .tabs { display: flex; flex-wrap: wrap; gap: var(--tm-sys-space-1); margin: var(--tm-sys-space-3) 0 var(--tm-sys-space-4); border-bottom: 1px solid var(--tm-sys-color-outline); }
 .tab {
   display: inline-flex; align-items: center; gap: 8px; padding: 10px 14px; margin-bottom: -1px; text-decoration: none;
@@ -177,6 +215,13 @@ const blockTime = (b: Block) => (b.start === '00:00' && b.end === '24:00' ? 'All
 .tab:hover { color: var(--tm-sys-color-on-surface); }
 .tab--on { color: var(--tm-sys-color-on-surface); border-bottom-color: var(--tm-sys-color-secondary); }
 .tab__n { min-width: 20px; padding: 1px 6px; border-radius: var(--tm-sys-shape-corner-pill); background: var(--tm-sys-color-secondary); color: var(--tm-sys-color-on-secondary); font-size: 10px; text-align: center; }
+/* loading: the rows hold their shape and breathe, one after another */
+.rows--wait .bkrow { pointer-events: none; }
+.bone--xs { width: 72px; height: 8px; }
+.bone--lg { width: min(320px, 70%); height: 14px; margin: 4px 0 2px; }
+.bone--md { width: min(220px, 50%); }
+.bone--sm { width: 64px; height: 14px; }
+.bone--chip { width: 76px; height: 22px; border-radius: var(--tm-sys-shape-corner-pill); }
 .empty { padding: var(--tm-sys-space-5); border: 1px dashed var(--tm-sys-color-outline); border-radius: var(--tm-sys-shape-corner); }
 .rows { list-style: none; margin: 0; padding: 0; border: 1px solid var(--tm-sys-color-outline); border-radius: var(--tm-sys-shape-corner); background: var(--tm-sys-elevation-2-bg); }
 .bkrow { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--tm-sys-space-2) var(--tm-sys-space-4); padding: var(--tm-sys-space-3) var(--tm-sys-space-4); }
@@ -206,10 +251,18 @@ const blockTime = (b: Block) => (b.start === '00:00' && b.end === '24:00' ? 'All
 .sec { margin-top: var(--tm-sys-space-7); border: 1px solid var(--tm-sys-color-outline); border-radius: var(--tm-sys-shape-corner); background: var(--tm-sys-elevation-2-bg); padding: var(--tm-sys-space-5); display: grid; gap: var(--tm-sys-space-3); }
 .sec__k { margin: 0; font-family: var(--tm-sys-type-data-family); font-size: var(--tm-sys-type-data-size-xs); font-weight: 500; letter-spacing: .16em; text-transform: uppercase; color: var(--tm-sys-color-secondary-hover); }
 .sec__p { margin: 0; font-size: 14.5px; }
-.bform { display: grid; grid-template-columns: 1fr 1fr; align-items: end; gap: var(--tm-sys-space-3) var(--tm-sys-space-4); }
-.bform > :first-child, .bform__reason, .bform > .btn, .bform .tick { grid-column: 1 / -1; }
-.bform > .btn { justify-self: start; }
-.tick { display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: var(--tm-sys-density-control-h); color: var(--tm-sys-color-on-surface-variant); cursor: pointer; }
+.bpick { display: grid; gap: var(--tm-sys-space-5) var(--tm-sys-space-6); grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); align-items: start; }
+.bpick__side { display: grid; gap: var(--tm-sys-space-4); }
+.bpick .err { margin: 0; }
+.seg { display: inline-flex; justify-self: start; border: 1px solid var(--tm-sys-color-outline); border-radius: var(--tm-sys-shape-corner); overflow: hidden; }
+.seg__b {
+  padding: 9px 16px; border: 0; background: none; cursor: pointer; color: var(--tm-sys-color-on-surface-variant);
+  font-family: var(--tm-sys-type-data-family); font-size: 11.5px; letter-spacing: .1em; text-transform: uppercase;
+}
+.seg__b + .seg__b { border-left: 1px solid var(--tm-sys-color-outline); }
+.seg__b:hover { color: var(--tm-sys-color-on-surface); }
+.seg__b[aria-checked="true"] { background: var(--tm-sys-color-secondary); color: var(--tm-sys-color-on-secondary); font-weight: 500; }
+.seg__b:focus-visible { outline: 2px solid var(--tm-sys-color-focus); outline-offset: -2px; }
 .blist { list-style: none; margin: 0; padding: 0; display: grid; }
 .blist li { display: flex; justify-content: space-between; align-items: center; gap: var(--tm-sys-space-3); padding: 10px 0; border-top: 1px solid var(--tm-sys-color-outline-variant); font-size: 14.5px; }
 .blist b { font-weight: 600; }

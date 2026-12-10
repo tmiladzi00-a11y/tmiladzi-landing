@@ -2,7 +2,8 @@
 import type { Service, Tier } from '~/content/types'
 import { fmtMoney } from '~/utils/money'
 import { TIER_LABEL } from '~/utils/catalog'
-const props = defineProps<{ services: Service[]; modelValue: string | null }>()
+import { hoursSummary } from '~/utils/packageHours'
+const props = defineProps<{ services: Service[]; modelValue: string | null; studio?: { dayStart: string; dayEnd: string } }>()
 defineEmits<{ 'update:modelValue': [id: string] }>()
 
 /* Premium | Basic switch, Premium first and selected on arrival. Shown only
@@ -41,6 +42,8 @@ const meta = (t: Tier) => {
         <span v-if="s.price == null" class="price"><b class="pk__req">On request</b></span>
         <span v-else class="price"><b class="num">{{ fmtMoney(s.price) }}</b><span>from · {{ s.cov }}</span></span>
         <span class="pk__blurb">{{ s.blurb }}</span>
+        <!-- Package hours, so a client knows before choosing when it can start -->
+        <span v-if="s.packageHours" class="mono pk__hours">{{ hoursSummary(s.packageHours, studio) }}</span>
         <TickList v-if="s.includes.length" tone="cop" :items="s.includes.slice(0, 4)" class="pk__tick" />
         <span class="pk__pick">{{ modelValue === s.id ? 'Selected' : 'Select →' }}</span>
       </label>
@@ -99,6 +102,7 @@ const meta = (t: Tier) => {
 .price span { font-family: var(--tm-sys-type-data-family); font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--tm-sys-color-on-surface-faint); }
 .pk__req { font-size: 19px; }
 .pk__blurb { font-size: 14px; color: var(--tm-sys-color-on-surface-variant); margin-top: var(--tm-sys-space-3); display: block; }
+.pk__hours { display: block; margin-top: var(--tm-sys-space-2); font-size: 10.5px; letter-spacing: .06em; color: var(--tm-sys-color-secondary-hover); }
 .pk__tick { margin-top: var(--tm-sys-space-3); }
 .pk__pick { margin-top: auto; padding-top: var(--tm-sys-space-4); font-family: var(--tm-sys-type-data-family); font-size: 10.5px; letter-spacing: var(--tm-sys-type-label-track); text-transform: uppercase; color: var(--tm-sys-color-on-surface-faint); }
 </style>

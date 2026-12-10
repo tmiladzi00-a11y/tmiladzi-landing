@@ -2,6 +2,7 @@ import type { Catalog, Service } from '~/content/types'
 import { totals, deliveryText, nextQuantity, type AddonQuantities, type QuoteTotals } from '~/composables/useBookingQuote'
 import { dayAvailability, studioMs, studioHhmm, STUDIO_UTC_OFFSET_MIN, type Busy } from '~/utils/availability'
 import { hourlySlots, type Errors, type Checked } from '~/utils/catalog'
+import { hoursSummary, isOffered } from '~/utils/packageHours'
 
 /* Booking requests, shared by the wizard, the API and the admin. The client
    picks a start time only; how long the session runs is the studio's call,
@@ -189,7 +190,10 @@ export function checkBookingRequest(input: unknown, catalog: Catalog, busy: Busy
   const start = str(r.start, 5)
   const slots = hourlySlots(catalog.settings.dayStart, catalog.settings.dayEnd)
   if (!TIME.test(start) || !slots.includes(start)) e.start = 'Choose a start time'
-  else if (!e.date && !dayAvailability(busy, date, [start], now).free.includes(start)) e.start = 'That start time has just been taken. Choose another.'
+  // an old tab, or hours changed since the page loaded: the package does not start then
+  else if (service && !e.date && !isOffered(service.packageHours, date, start)) {
+    e.start = `${service.name} hours are ${hoursSummary(service.packageHours, catalog.settings)}. Choose another date or time.`
+  } else if (!e.date && !dayAvailability(busy, date, [start], now).free.includes(start)) e.start = 'That start time has just been taken. Choose another.'
 
   const name = str(r.name, 120)
   const email = str(r.email, 160)

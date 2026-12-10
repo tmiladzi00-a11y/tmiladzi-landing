@@ -20,7 +20,8 @@ describe('checkPackage', () => {
     SERVICES.forEach((s, i) => {
       const r = checkPackage(record(i))
       expect(r.ok).toBe(true)
-      if (r.ok) expect(r.value).toEqual(record(i))
+      // no Package hours means any time the studio is open
+      if (r.ok) expect(r.value).toEqual({ ...record(i), packageHours: null })
     })
   })
 

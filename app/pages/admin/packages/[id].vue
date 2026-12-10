@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { useEventListener, useMediaQuery } from '@vueuse/core'
-import type { Addon, PackageRecord, Service } from '~/content/types'
+import type { Addon, BookingSettings, PackageRecord, Service } from '~/content/types'
+import { BOOKING_DEFAULTS } from '~/content/services'
 import { TIERS, TIER_LABEL, blankPackage, checkPackage, type Errors } from '~/utils/catalog'
+import { WEEKDAYS, clipWindow, hoursSummary } from '~/utils/packageHours'
 import { fmtMoney } from '~/utils/money'
 
 definePageMeta({ layout: 'admin', viewTransition: false }) // see layouts/admin.vue
@@ -14,23 +16,36 @@ const isNew = computed(() => route.params.id === 'new')
    a new package's id is made from its name, an add-on's from its name, and
    the add-on billed for extra hours is the one ticked as such (id 'time'). */
 type AddonForm = Omit<Addon, 'price' | 'max'> & { price: number | ''; max: number | ''; delivery: boolean; extraHours: boolean }
+/* Package hours: 'any' is any time the studio is open; 'set' is one row per weekday, Monday first */
+interface DayForm { open: boolean; from: string; until: string }
 interface Form {
   id: string; tier: PackageRecord['tier']; name: string; tag: string; price: number | ''; depPct: number | ''
   hours: number | ''; cov: string; delivery: number | ''; deliveryUnit: PackageRecord['deliveryUnit']
   live: boolean; blurb: string; includes: string; notes: string; published: boolean; addons: AddonForm[]
+  hoursMode: 'any' | 'set'; days: DayForm[]
 }
 
 const slug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40)
 const lines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean)
 
+/* the studio's hours: the hour pickers stay inside them */
+const { data: settingsRes } = await useAsyncData('admin-settings', () => adminCall<BookingSettings>('/api/admin/settings'))
+const studio = computed(() => settingsRes.value?.data ?? BOOKING_DEFAULTS)
+const studioDays = () => WEEKDAYS.map(() => ({ open: true, from: studio.value.dayStart, until: studio.value.dayEnd }))
+
 const toForm = (p: PackageRecord): Form => ({
+  hoursMode: p.packageHours ? 'set' : 'any',
+  days: p.packageHours
+    ? p.packageHours.map((w) => (w ? { open: true, ...w } : { open: false, from: studio.value.dayStart, until: studio.value.dayEnd }))
+    : studioDays(),
   id: p.id, tier: p.tier, name: p.name, tag: p.tag, price: p.price ?? '', depPct: Math.round(p.dep * 100),
   hours: p.hours, cov: p.cov, delivery: p.delivery, deliveryUnit: p.deliveryUnit, live: p.live, blurb: p.blurb,
   includes: p.includes.join('\n'), notes: p.notes.join('\n'), published: p.published,
   addons: p.addons.map((a) => ({ ...a, price: a.price ?? '', max: a.max ?? '', delivery: a.affects === 'delivery', extraHours: a.id === 'time' })),
 })
-const fromForm = (f: Form) => ({
+const fromForm = ({ hoursMode, days, ...f }: Form) => ({
   ...f, id: isNew.value ? slug(f.name) : f.id,
+  packageHours: hoursMode === 'any' ? null : days.map((d) => (d.open ? { from: d.from, until: d.until } : null)),
   price: f.price === '' ? null : f.price, dep: f.depPct === '' ? NaN : Number(f.depPct) / 100,
   includes: f.includes.split('\n'), notes: f.notes.split('\n'),
   addons: f.addons.map(({ delivery, extraHours, ...a }) => ({
@@ -91,6 +106,7 @@ const preview = computed<Service>(() => {
     id: b.id || 'preview', tier: b.tier, name: b.name.trim() || 'Package name', tag: b.tag, price: b.price,
     dep: Number.isFinite(b.dep) ? b.dep : 0, hours: num(b.hours), cov: b.cov.trim() || '—', delivery: num(b.delivery),
     deliveryUnit: b.deliveryUnit, live: b.live, blurb: b.blurb, includes: lines(form.includes), notes: lines(form.notes),
+    packageHours: b.packageHours,
     addons: b.addons.filter((a) => a.name.trim()).map((a, i) => ({
       id: a.id === 'time' ? 'time' : `p${i}-${a.id}`, name: a.name, unit: a.unit, type: a.type, price: a.price, d: a.d,
       ...(typeof a.max === 'number' ? { max: a.max } : {}),
@@ -101,6 +117,27 @@ const preview = computed<Service>(() => {
 const stepAddons = computed(() => preview.value.addons.filter((a) => a.id !== 'time'))
 const extraHour = computed(() => preview.value.addons.find((a) => a.id === 'time'))
 const money = (n: number | null) => (n == null ? 'On request' : 'K' + fmtMoney(n))
+
+/* ---------- Package hours ---------- */
+const hh = (n: number) => String(n).padStart(2, '0') + ':00'
+const h = (t: string) => Number(t.slice(0, 2))
+/* whole hours inside the studio's day, plus a stored value from before the studio hours changed */
+const fromHours = (d: DayForm) => [...new Set([...Array.from({ length: h(studio.value.dayEnd) - h(studio.value.dayStart) }, (_, i) => hh(h(studio.value.dayStart) + i)), d.from])].sort()
+const untilHours = (d: DayForm) => [...new Set([...Array.from({ length: h(studio.value.dayEnd) - h(studio.value.dayStart) }, (_, i) => hh(h(studio.value.dayStart) + i + 1)), d.until])].sort()
+/* a window reaching outside the studio hours is cut on the booking page: say so on its row */
+function cutNote(d: DayForm) {
+  if (!d.open || d.until <= d.from) return ''
+  const c = clipWindow(d, studio.value)
+  if (c && c.from === d.from && c.until === d.until) return ''
+  return c
+    ? `The studio hours are ${studio.value.dayStart}–${studio.value.dayEnd}, so clients see ${c.from}–${c.until}.`
+    : `Outside the studio hours (${studio.value.dayStart}–${studio.value.dayEnd}), so clients see this day as closed.`
+}
+const hoursPreview = computed(() => hoursSummary(fromForm(form).packageHours, studio.value))
+function copyToAll(i: number) {
+  const d = form.days[i]!
+  form.days.forEach((x) => { x.open = d.open; x.from = d.from; x.until = d.until })
+}
 
 /* ---------- editing ---------- */
 function addAddon() {
@@ -127,7 +164,7 @@ const toast = useToast()
 
 function focusFirstProblem() {
   nextTick(() => {
-    const el = document.querySelector<HTMLElement>('.ed .field--bad input, .ed .field--bad select, .ed .field--bad textarea')
+    const el = document.querySelector<HTMLElement>('.ed .field--bad input, .ed .field--bad [role=combobox], .ed .field--bad textarea')
     el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     el?.focus({ preventScroll: true })
   })
@@ -219,8 +256,8 @@ async function remove() {
             <FormField id="p-name" data-field="name" label="Name" :error="nameErr" required>
               <input id="p-name" v-model="form.name" placeholder="e.g. Weddings" maxlength="80">
             </FormField>
-            <FormField id="p-tier" data-field="tier" label="Range" :error="err('tier')" hint="Which side of the Basic | Premium switch it sits on" required>
-              <select id="p-tier" v-model="form.tier"><option v-for="t in TIERS" :key="t" :value="t">{{ TIER_LABEL[t] }}</option></select>
+            <FormField v-slot="{ aria }" id="p-tier" data-field="tier" label="Range" :error="err('tier')" hint="Which side of the Basic | Premium switch it sits on" required>
+              <SelectMenu id="p-tier" v-model="form.tier" v-bind="aria" :options="TIERS.map((t) => ({ value: t, label: TIER_LABEL[t] }))" />
             </FormField>
           </FormRow>
           <FormField id="p-tag" label="Tag" hint="The small line above the name, e.g. “Full day”">
@@ -253,10 +290,38 @@ async function remove() {
             <FormField id="p-delivery" data-field="delivery" label="Standard delivery" :error="err('delivery')" required>
               <input id="p-delivery" v-model.number="form.delivery" type="number" min="0" inputmode="numeric">
             </FormField>
-            <FormField id="p-unit" data-field="deliveryUnit" label="Delivery in" :error="err('deliveryUnit')" required>
-              <select id="p-unit" v-model="form.deliveryUnit"><option value="weeks">Weeks</option><option value="hours">Hours</option></select>
+            <FormField v-slot="{ aria }" id="p-unit" data-field="deliveryUnit" label="Delivery in" :error="err('deliveryUnit')" required>
+              <SelectMenu id="p-unit" v-model="form.deliveryUnit" v-bind="aria" :options="[{ value: 'weeks', label: 'Weeks' }, { value: 'hours', label: 'Hours' }]" />
             </FormField>
           </FormRow>
+        </fieldset>
+
+        <fieldset class="sec">
+          <legend class="sec__k">Package hours</legend>
+          <p class="muted sec__p">When clients can book this package to start. On other days and times the booking calendar shows it as not offered.
+            It holds no time: other packages stay bookable whenever the studio is free.</p>
+          <div class="seg" role="radiogroup" aria-label="Package hours">
+            <button type="button" role="radio" class="seg__b" :aria-checked="form.hoursMode === 'any'" @click="form.hoursMode = 'any'">Any time the studio is open</button>
+            <button type="button" role="radio" class="seg__b" :aria-checked="form.hoursMode === 'set'" @click="form.hoursMode = 'set'">Set hours</button>
+          </div>
+          <div v-if="form.hoursMode === 'set'" class="days" data-field="packageHours">
+            <div v-for="(d, i) in form.days" :key="i" class="day" :class="{ 'day--closed': !d.open }" :data-field="`packageHours.${i}`">
+              <span class="day__name">{{ WEEKDAYS[i] }}</span>
+              <label class="day__open"><input v-model="d.open" type="checkbox" role="switch" class="switch"> {{ d.open ? 'Open' : 'Closed' }}</label>
+              <span v-if="d.open" class="day__times">
+                <label class="sr-only" :for="`ph-${i}-from`">{{ WEEKDAYS[i] }} from</label>
+                <SelectMenu :id="`ph-${i}-from`" v-model="d.from" :options="fromHours(d)" compact />
+                <span aria-hidden="true">–</span>
+                <label class="sr-only" :for="`ph-${i}-until`">{{ WEEKDAYS[i] }} until</label>
+                <SelectMenu :id="`ph-${i}-until`" v-model="d.until" :options="untilHours(d)" compact />
+              </span>
+              <button type="button" class="linkish day__copy" @click="copyToAll(i)">Copy to every day</button>
+              <p v-if="err(`packageHours.${i}`)" class="err day__note" role="alert">{{ err(`packageHours.${i}`) }}</p>
+              <p v-else-if="cutNote(d)" class="mono day__note day__note--cut">{{ cutNote(d) }}</p>
+            </div>
+            <p class="mono days__sum">Clients see: <b>{{ hoursPreview }}</b>. A session may run past the end hour; this only sets when it can start.</p>
+          </div>
+          <p v-if="err('packageHours')" class="err" role="alert">{{ err('packageHours') }}</p>
         </fieldset>
 
         <fieldset class="sec">
@@ -286,8 +351,8 @@ async function remove() {
               <FormField :id="`a${i}-name`" :data-field="`addons.${i}.name`" label="Name" :error="addonNameErr(i)" required>
                 <input :id="`a${i}-name`" v-model="a.name" placeholder="e.g. Wedding reel">
               </FormField>
-              <FormField :id="`a${i}-type`" :data-field="`addons.${i}.type`" label="Clients choose it" :error="err(`addons.${i}.type`)">
-                <select :id="`a${i}-type`" v-model="a.type" :disabled="a.extraHours"><option value="toggle">On / off</option><option value="qty">By quantity</option></select>
+              <FormField v-slot="{ aria }" :id="`a${i}-type`" :data-field="`addons.${i}.type`" label="Clients choose it" :error="err(`addons.${i}.type`)">
+                <SelectMenu :id="`a${i}-type`" v-model="a.type" v-bind="aria" :disabled="a.extraHours" :options="[{ value: 'toggle', label: 'On / off' }, { value: 'qty', label: 'By quantity' }]" />
               </FormField>
               <FormField :id="`a${i}-price`" :data-field="`addons.${i}.price`" label="Price (Kwacha)" :error="err(`addons.${i}.price`)" hint="Empty = quoted separately">
                 <input :id="`a${i}-price`" v-model.number="a.price" type="number" min="0" inputmode="numeric" placeholder="Quoted separately">
@@ -390,6 +455,57 @@ async function remove() {
 .ic:disabled { opacity: .3; cursor: default; }
 .ic--wide { text-transform: uppercase; }
 .ticks { display: grid; gap: 6px; }
+/* Package hours */
+.seg { display: inline-flex; flex-wrap: wrap; justify-self: start; border: 1px solid var(--tm-sys-color-outline); border-radius: var(--tm-sys-shape-corner); overflow: hidden; }
+.seg__b {
+  padding: 9px 16px; border: 0; background: none; cursor: pointer; color: var(--tm-sys-color-on-surface-variant);
+  font-family: var(--tm-sys-type-data-family); font-size: 11.5px; letter-spacing: .1em; text-transform: uppercase;
+}
+.seg__b + .seg__b { border-left: 1px solid var(--tm-sys-color-outline); }
+.seg__b:hover { color: var(--tm-sys-color-on-surface); }
+.seg__b[aria-checked="true"] { background: var(--tm-sys-color-secondary); color: var(--tm-sys-color-on-secondary); font-weight: 500; }
+.seg__b:focus-visible { outline: 2px solid var(--tm-sys-color-focus); outline-offset: -2px; }
+.days { display: grid; border: 1px solid var(--tm-sys-color-outline-variant); border-radius: var(--tm-sys-shape-corner); }
+.day { display: grid; grid-template-columns: 110px 96px minmax(0, 1fr) auto; align-items: center; gap: 6px var(--tm-sys-space-3); padding: 8px 12px; min-height: 52px; }
+.day + .day { border-top: 1px solid var(--tm-sys-color-outline-variant); }
+.day__name { font-weight: 600; font-size: 14.5px; }
+.day--closed .day__name { color: var(--tm-sys-color-on-surface-faint); font-weight: 400; }
+.day__open { display: inline-flex; align-items: center; gap: 10px; font-size: 14px; color: var(--tm-sys-color-on-surface-variant); cursor: pointer; }
+/* Open / Closed: a switch, copper when open */
+.switch {
+  appearance: none; -webkit-appearance: none; position: relative; flex: none; width: 34px; height: 20px; margin: 0; cursor: pointer;
+  border: 1px solid var(--tm-sys-color-outline); border-radius: var(--tm-sys-shape-corner-pill); background: var(--tm-sys-color-surface);
+  transition: background var(--tm-sys-motion-duration-short-2) var(--tm-sys-motion-easing-standard), border-color var(--tm-sys-motion-duration-short-2) var(--tm-sys-motion-easing-standard);
+}
+.switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--tm-sys-color-on-surface-faint);
+  transition: transform var(--tm-sys-motion-duration-short-2) var(--tm-sys-motion-easing-standard), background var(--tm-sys-motion-duration-short-2) var(--tm-sys-motion-easing-standard);
+}
+.switch:checked { background: var(--tm-sys-color-secondary); border-color: var(--tm-sys-color-secondary); }
+.switch:checked::after { transform: translateX(14px); background: var(--tm-sys-color-on-secondary); }
+.switch:hover { border-color: var(--tm-sys-color-secondary-hover); }
+.switch:focus-visible { outline: 2px solid var(--tm-sys-color-focus); outline-offset: 2px; }
+.day:not(.day--closed) .day__open { color: var(--tm-sys-color-on-surface); }
+@media (prefers-reduced-motion: reduce) { .switch, .switch::after { transition: none; } }
+.day__times { display: flex; align-items: center; gap: 8px; color: var(--tm-sys-color-on-surface-faint); }
+.day__times .sm { width: 96px; }
+.day__copy { grid-column: 4; justify-self: end; }
+.day__note { grid-column: 1 / -1; max-width: none; margin: 0; font-size: 13px; }
+.day__note--cut { font-size: 10.5px; color: var(--tm-sys-color-secondary-hover); }
+.days__sum { max-width: none; margin: 0; padding: 10px 12px; border-top: 1px solid var(--tm-sys-color-outline-variant); font-size: 10.5px; color: var(--tm-sys-color-on-surface-faint); }
+.days__sum b { color: var(--tm-sys-color-on-surface); font-weight: 500; }
+.linkish {
+  padding: 0; border: 0; background: none; cursor: pointer; font: inherit; font-size: 13px;
+  color: var(--tm-sys-color-on-surface-faint); text-decoration: underline; text-underline-offset: 3px;
+}
+.linkish:hover { color: var(--tm-sys-color-primary-hover); }
+@media (max-width: 640px) {
+  .day { grid-template-columns: minmax(0, 1fr) auto; }
+  .day__times { grid-column: 1 / -1; }
+  .day__open { grid-column: 2; grid-row: 1; }
+  .day__copy { display: none; }
+}
 .tick { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; line-height: 1.45; color: var(--tm-sys-color-on-surface-variant); cursor: pointer; }
 .tick input { margin-top: 3px; }
 .ed__foot { position: sticky; bottom: 0; z-index: 2; padding: var(--tm-sys-space-4) 0; background: var(--tm-sys-color-surface); border-top: 1px solid var(--tm-sys-color-outline); display: grid; gap: var(--tm-sys-space-3); }

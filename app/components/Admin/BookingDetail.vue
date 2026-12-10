@@ -2,6 +2,8 @@
 import type { Booking } from '~/utils/booking'
 import { approvalQuote, clashes, depositState, holdEndsAt, sessionRange } from '~/utils/booking'
 import type { LabeledBusy } from '~/utils/availability'
+import type { PackageHours } from '~/content/types'
+import { isOffered, offeredSlots } from '~/utils/packageHours'
 import type { Errors } from '~/utils/catalog'
 import { fmtDate } from '~/utils/dates'
 import { fmtMoney } from '~/utils/money'
@@ -17,7 +19,7 @@ const bookingRef = props.bookingRef
 
 /** Something else that holds time: another accepted booking, or a block. */
 const { data: res, refresh } = await useAsyncData(`admin-booking-${bookingRef}`,
-  () => adminCall<{ booking: Booking; clashes: string[]; busy: LabeledBusy[]; slots: string[] }>(`/api/admin/bookings/${bookingRef}`))
+  () => adminCall<{ booking: Booking; clashes: string[]; busy: LabeledBusy[]; slots: string[]; packageHours: PackageHours | null; hoursText: string; outsideHours: boolean }>(`/api/admin/bookings/${bookingRef}`))
 const b = computed(() => res.value?.data?.booking)
 
 /* ---------- accept: the studio sets the start and how long it runs ---------- */
@@ -77,6 +79,8 @@ async function act(action: Decision, extra: Record<string, unknown> = {}) {
     errors.value = r.fields ?? {}
     clashWith.value = Array.isArray((r.fields as { clashes?: unknown } | undefined)?.clashes) ? (r.fields as unknown as { clashes: string[] }).clashes : []
     err.value = r.error
+    // the package's hours changed since this opened: load them, so the warning shows
+    if ((r.fields as { outsideHours?: boolean } | undefined)?.outsideHours) refresh()
     return
   }
   const done = action === 'reschedule'
@@ -91,11 +95,11 @@ async function act(action: Decision, extra: Record<string, unknown> = {}) {
 }
 function accept(start: string, hours: number, override = false) {
   lastAccept.value = { start, hours }
-  return act('approve', { start, hours, override, note: note() })
+  return act('approve', { start, hours, override, note: note(), outsideHours: outsideChosen.value })
 }
 const acceptConfirmed = () => (changing.value ? accept(ap.start, ap.hours) : accept(b.value!.start, b.value!.requestedHours))
 const acceptAnyway = () => accept(lastAccept.value.start, lastAccept.value.hours, true)
-const reschedule = (override = false) => act('reschedule', { date: ap.date, start: ap.start, note: note(), override })
+const reschedule = (override = false) => act('reschedule', { date: ap.date, start: ap.start, note: note(), override, outsideHours: outsideChosen.value })
 function confirmed() {
   if (confirming.value === 'approve') return acceptConfirmed()
   if (confirming.value === 'reschedule') return reschedule()
@@ -122,6 +126,20 @@ const noRoom = (date: string) => slots.value.every((t) => !fits(date, t))
 /* a new day can rule out the start already picked */
 watch(() => ap.date, () => { if (confirming.value === 'reschedule' && takenStarts.value.includes(ap.start)) ap.start = '' })
 const rescheduleReady = computed(() => !!ap.date && !!ap.start && fits(ap.date, ap.start) && !(ap.date === b.value?.date && ap.start === b.value?.start))
+
+/* ---------- Package hours: staff may go outside them, after a warning ---------- */
+const pkgHours = computed(() => res.value?.data?.packageHours ?? null)
+const hoursText = computed(() => res.value?.data?.hoursText ?? '')
+const offeredOn = (d: string) => offeredSlots(pkgHours.value, d, slots.value)
+const offStarts = computed(() => (pkgHours.value && ap.date ? slots.value.filter((t) => !offeredOn(ap.date).includes(t)) : []))
+/* the time picked is one the client could not have chosen; accepting at the time asked never counts */
+const outsideChosen = computed(() => {
+  const x = b.value
+  if (!x || !pkgHours.value) return false
+  if (confirming.value === 'reschedule') return !!ap.date && !!ap.start && !isOffered(pkgHours.value, ap.date, ap.start)
+  if (confirming.value === 'approve' && changing.value) return /^\d{2}:\d{2}$/.test(ap.start) && ap.start !== x.start && !isOffered(pkgHours.value, x.date, ap.start)
+  return false
+})
 
 /* "2026-12-20 09:00" as "Sun 20 December 2026, 09:00" */
 const movedFrom = computed(() => {
@@ -175,6 +193,7 @@ const waLink = computed(() => (b.value ? 'https://wa.me/' + b.value.phone.replac
             <div v-if="b.rescheduledFrom"><dt>Moved</dt><dd>From {{ movedFrom }} · {{ stamp(b.rescheduledAt) }} by {{ b.rescheduledBy }}</dd></div>
             <div v-if="b.status === 'approved'"><dt>Time</dt><dd>{{ sessionRange(b.date, b.start, b.approvedHours ?? b.requestedHours) }} · {{ b.approvedHours }} h</dd></div>
             <div v-else><dt>Asked for</dt><dd>From {{ b.start }} · about {{ b.requestedHours }} h</dd></div>
+            <div v-if="res?.data?.outsideHours"><dt>Hours</dt><dd class="offnote">Outside {{ b.packageName }} hours ({{ hoursText }}). Nothing changes unless you move it.</dd></div>
             <div><dt>Package</dt><dd>{{ b.packageName }} · {{ b.package.cov }}</dd></div>
             <div v-for="[k, v] in addonRows" :key="k"><dt>+ {{ k }}</dt><dd>{{ v }}</dd></div>
             <div><dt>Total</dt><dd><b>{{ b.total ? 'K' + fmtMoney(b.total) : 'On request' }}</b><template v-if="b.tbq"> plus items quoted separately</template></dd></div>
@@ -238,15 +257,18 @@ const waLink = computed(() => (b.value ? 'https://wa.me/' + b.value.phone.replac
             <p class="cf__lead">{{ b.name }} is emailed the new date and time. The length ({{ length }} h), price and deposit stay as they are.</p>
             <div class="rs">
               <div>
-                <BookingAvailabilityCalendar v-model="ap.date" :busy="others" :slots="slots" :is-full="noRoom" selected-label="New date" />
+                <BookingAvailabilityCalendar
+                  v-model="ap.date" :busy="others" :slots="slots" :is-full="noRoom" selected-label="New date"
+                  :slots-for="pkgHours ? offeredOn : undefined" :off-label="`Not offered for ${b.packageName}`" off-selectable
+                />
                 <p v-if="errors.date" class="err" role="alert">{{ errors.date }}</p>
               </div>
               <div class="rs__side">
                 <AdminDayBusy :date="ap.date" :busy="others" />
                 <BookingSlotList
-                  v-model:start="ap.start" :slots="slots" :taken="takenStarts"
+                  v-model:start="ap.start" :slots="slots" :taken="takenStarts" :off="offStarts"
                   :hint="`It runs ${length} h, so a crossed time would overlap another booking.`"
-                  taken-note="crossed times would overlap"
+                  taken-note="crossed times would overlap" :off-note="`dashed times are outside ${b.packageName} hours`"
                 />
                 <p v-if="errors.start" class="err" role="alert">{{ errors.start }}</p>
               </div>
@@ -267,6 +289,10 @@ const waLink = computed(() => (b.value ? 'https://wa.me/' + b.value.phone.replac
           <FormField v-if="withMessage" id="a-note" label="Message to the client" :hint="`Added to the ${cf.email} email.`">
             <textarea id="a-note" v-model="ap.note" rows="3" class="short" />
           </FormField>
+          <p v-if="outsideChosen" class="warn" role="alert">
+            Outside {{ b.packageName }} hours ({{ hoursText }}): the client could not have picked this time.
+            {{ confirming === 'approve' ? 'Accepting' : 'Rescheduling' }} books it anyway.
+          </p>
           <p v-if="err" class="err" role="alert">{{ err }}<template v-if="clashWith.length">: {{ clashWith.join('; ') }}</template></p>
 
           <div class="act__btns">
@@ -378,6 +404,7 @@ const waLink = computed(() => (b.value ? 'https://wa.me/' + b.value.phone.replac
 .clash { font-family: var(--tm-sys-type-data-family); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; padding: 3px 8px; border-radius: var(--tm-sys-shape-corner-pill); color: var(--tm-sys-color-secondary-hover); border: 1px solid var(--tm-sys-color-secondary-container); background: var(--tm-sys-color-secondary-tint); cursor: help; }
 .cf { display: grid; gap: var(--tm-sys-space-4); }
 .cf__lead { margin: 0; font-size: 15px; }
+.offnote { color: var(--tm-sys-color-secondary-hover); }
 .cf__change { justify-self: start; }
 .cf__back { margin-left: auto; }
 .rs { display: grid; gap: var(--tm-sys-space-5) var(--tm-sys-space-6); grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); align-items: start; }

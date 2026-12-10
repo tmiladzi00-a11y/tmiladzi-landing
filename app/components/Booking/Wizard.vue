@@ -10,6 +10,7 @@ import { fmtDate } from '~/utils/dates'
 import { fmtMoney } from '~/utils/money'
 import { dayAvailability, bookedRanges } from '~/utils/availability'
 import { hourlySlots } from '~/utils/catalog'
+import { hoursSummary, offeredSlots } from '~/utils/packageHours'
 import { momoLine, paymentLines, requestedHoursFor } from '~/utils/booking'
 
 /* Packages, bookable hours and form choices come from the CMS via the page.
@@ -39,6 +40,8 @@ const f = reactive({
   name: '', partner: '', email: '', phone: '', venue: '', region: '', guests: '',
   heard: '', notes: '', terms: false, marketing: false,
 })
+/* optional, so a first row puts it back to no answer */
+const heardOptions = computed(() => (f.heard ? [{ value: '', label: 'No answer' }, ...HEARD.value] : HEARD.value))
 const formErr = ref('')
 const sendErr = ref('')
 /* the server turned the request down because the date or time is no longer free */
@@ -89,18 +92,44 @@ function startOver() {
   go(1)
 }
 
+/* ---------- Package hours: when the chosen package may start ---------- */
+const pkgHours = computed(() => service.value?.packageHours ?? null)
+const hoursText = computed(() => hoursSummary(pkgHours.value, props.settings))
+const slotsFor = (d: string) => offeredSlots(pkgHours.value, d, SLOTS.value)
+/* the start times on show: the chosen day's, within the package's hours */
+const daySlots = computed(() => (date.value ? slotsFor(date.value) : SLOTS.value))
+/* why a date or time was dropped when the package changed */
+const hoursNote = ref('')
+
+/* a new package keeps the date and time when it is offered then; otherwise
+   they are cleared, with a note saying when the new package is offered */
 watch(serviceId, () => {
-  date.value = null; start.value = null; quote.reset()
+  quote.reset()
+  hoursNote.value = ''
+  const s = service.value
+  if (!s || !date.value) return
+  const offered = slotsFor(date.value)
+  if (!offered.length) {
+    hoursNote.value = `${s.name} is not offered on ${fmtDate(date.value)}. Its hours are ${hoursText.value}. Pick a new date.`
+    date.value = null; start.value = null
+  } else if (start.value && !offered.includes(start.value)) {
+    hoursNote.value = `${s.name} does not start at ${start.value}. Its hours are ${hoursText.value}. Pick a new start time.`
+    start.value = null
+  }
 })
+watch(date, (d) => { if (d && hoursNote.value.endsWith('Pick a new date.')) hoursNote.value = '' })
+watch(start, (t) => { if (t) hoursNote.value = '' })
 
 /* ---------- availability for the chosen day ---------- */
 const busy = api.busy
-const dayInfo = computed(() => (date.value ? dayAvailability(busy.value, date.value, SLOTS.value) : null))
+const dayInfo = computed(() => (date.value ? dayAvailability(busy.value, date.value, daySlots.value) : null))
 const booked = computed(() => (date.value && api.mode.value === 'live' ? bookedRanges(busy.value, date.value) : []))
 const takenSlots = computed(() => dayInfo.value?.taken ?? [])
 // a start free on one day may be taken on another, or availability may
 // arrive after the choice was made: never carry a clashing start forward
-watch([date, takenSlots], () => { if (start.value && takenSlots.value.includes(start.value)) start.value = null })
+watch([date, takenSlots, daySlots], () => {
+  if (start.value && (takenSlots.value.includes(start.value) || !daySlots.value.includes(start.value))) start.value = null
+})
 watch(dayInfo, (d) => { if (d?.state === 'full') { date.value = null; start.value = null } })
 
 /* hours asked for: the package's own plus any extra time added in step 3. Kept
@@ -344,7 +373,8 @@ async function copy() {
   setTimeout(() => { copyLabel.value = 'Copy request' }, 1800)
 }
 
-const noticeNote = 'A date with a copper corner already has something booked; crossed dates are fully booked.'
+const noticeNote = computed(() => (hoursText.value ? `${service.value!.name} hours are ${hoursText.value}; dashed dates are not offered for it. ` : '')
+  + 'A date with a copper corner already has something booked; crossed dates are fully booked.')
 const addonIntro = computed(() => {
   if (!stepAddons.value.length) return 'No add-ons for this service yet — tell us in the notes what else you need and we will quote it.'
   return 'Everything here is optional. The total on the right updates as you go. Need a longer session? Say so in the notes; we confirm the length when we accept your booking.'
@@ -374,7 +404,7 @@ const addonIntro = computed(() => {
         <Transition :name="dir > 0 ? 'step-fwd' : 'step-back'" mode="out-in" @after-enter="focusStep">
         <section v-if="step === 1" key="1" class="bstep" aria-labelledby="s1-h">
           <h2 id="s1-h" tabindex="-1" class="sr-only">Choose your package</h2>
-          <BookingServicePicker v-model="serviceId" :services="services" />
+          <BookingServicePicker v-model="serviceId" :services="services" :studio="settings" />
           <div class="bactions">
             <BaseButton v-if="canReturn" variant="copper" type="button" arrow @click="backToReview">Back to review</BaseButton>
             <BaseButton :variant="canReturn ? 'ghost' : 'copper'" type="button" :disabled="!canDate" arrow :aria-describedby="canDate ? undefined : 'need-1'" @click="go(2)">Choose a date</BaseButton>
@@ -387,10 +417,14 @@ const addonIntro = computed(() => {
           <h2 id="s2-h" tabindex="-1" class="display h3 bstep__h">When is it?</h2>
           <p class="muted bstep__p">{{ noticeNote }}</p>
           <div class="mt-5">
-            <BookingAvailabilityCalendar v-model="date" :busy="busy" :slots="SLOTS" :loading="api.mode.value === 'loading'" />
+            <BookingAvailabilityCalendar
+              v-model="date" :busy="busy" :slots="SLOTS" :loading="api.mode.value === 'loading'"
+              :slots-for="pkgHours ? slotsFor : undefined" :off-label="service ? `Not offered for ${service.name}` : undefined"
+            />
           </div>
+          <p v-if="hoursNote" class="mono booked" role="status">{{ hoursNote }}</p>
           <p v-if="booked.length" class="mono booked">Already booked {{ fmtDate(date!) }}: {{ booked.map((b) => `${b.from}–${b.to}`).join(', ') }}</p>
-          <BookingSlotList v-model:start="start" :slots="SLOTS" :taken="takenSlots" :waiting="api.mode.value === 'loading'" />
+          <BookingSlotList v-model:start="start" :slots="daySlots" :taken="takenSlots" :waiting="api.mode.value === 'loading'" />
           <div class="bactions">
             <BaseButton type="button" @click="go(1)">← Back</BaseButton>
             <BaseButton v-if="canReturn" variant="copper" type="button" arrow @click="backToReview">Back to review</BaseButton>
@@ -442,8 +476,8 @@ const addonIntro = computed(() => {
                 <FormField id="k-venue" label="Venue or location">
                   <input id="k-venue" v-model="f.venue" placeholder="e.g. Nsobe Game Camp, Ndola">
                 </FormField>
-                <FormField id="k-region" label="Where is it?" :error="fieldErr('region')" required>
-                  <select id="k-region" v-model="f.region"><option value="" disabled>Choose…</option><option v-for="o in REGIONS" :key="o">{{ o }}</option></select>
+                <FormField v-slot="{ aria }" id="k-region" label="Where is it?" :error="fieldErr('region')" required>
+                  <SelectMenu id="k-region" v-model="f.region" v-bind="aria" :options="REGIONS" placeholder="Choose…" />
                 </FormField>
               </FormRow>
               <FormRow>
@@ -451,7 +485,7 @@ const addonIntro = computed(() => {
                   <input id="k-guests" v-model="f.guests" inputmode="numeric" placeholder="e.g. 180">
                 </FormField>
                 <FormField id="k-heard" label="How did you find us? (optional)">
-                  <select id="k-heard" v-model="f.heard"><option value="">Choose…</option><option v-for="o in HEARD" :key="o">{{ o }}</option></select>
+                  <SelectMenu id="k-heard" v-model="f.heard" :options="heardOptions" placeholder="Choose…" />
                 </FormField>
               </FormRow>
               <FormField id="k-notes" label="What matters most to you about the photographs?">

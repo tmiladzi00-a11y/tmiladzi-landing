@@ -69,7 +69,7 @@ const saving = ref(false)
 async function save() {
   submitted.value = true
   if (!check.value.ok) {
-    nextTick(() => document.querySelector<HTMLElement>('.ed .field--bad input, .ed .field--bad select, .ed .field--bad textarea')?.focus())
+    nextTick(() => document.querySelector<HTMLElement>('.ed .field--bad input, .ed .field--bad [role=combobox], .ed .field--bad textarea')?.focus())
     return
   }
   formErr.value = ''; saving.value = true
@@ -107,11 +107,11 @@ async function save() {
       <fieldset class="sec">
         <legend class="sec__k">Bookable hours</legend>
         <FormRow>
-          <FormField id="s-start" data-field="dayStart" label="First hour starts" :error="err('dayStart')">
-            <select id="s-start" v-model="form.dayStart"><option v-for="h in HOURS" :key="h">{{ h }}</option></select>
+          <FormField v-slot="{ aria }" id="s-start" data-field="dayStart" label="First hour starts" :error="err('dayStart')">
+            <SelectMenu id="s-start" v-model="form.dayStart" v-bind="aria" :options="HOURS" />
           </FormField>
-          <FormField id="s-end" data-field="dayEnd" label="Last hour ends" :error="dayEndErr">
-            <select id="s-end" v-model="form.dayEnd"><option v-for="h in HOURS" :key="h">{{ h }}</option></select>
+          <FormField v-slot="{ aria }" id="s-end" data-field="dayEnd" label="Last hour ends" :error="dayEndErr">
+            <SelectMenu id="s-end" v-model="form.dayEnd" v-bind="aria" :options="HOURS" />
           </FormField>
         </FormRow>
         <p class="mono blocks">{{ blocks }} one-hour block{{ blocks === 1 ? '' : 's' }} a day. Availability still comes from the studio calendar.</p>

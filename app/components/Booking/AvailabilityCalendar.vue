@@ -18,6 +18,12 @@ const props = defineProps<{
   isFull?: (date: string) => boolean
   /** The legend's name for the chosen day. */
   selectedLabel?: string
+  /** The start times the chosen package offers on a date (its Package hours); a day with none is "not offered". */
+  slotsFor?: (date: string) => readonly string[]
+  /** Legend and label for a not-offered day, e.g. "Not offered for Photoshoot Sessions". */
+  offLabel?: string
+  /** Staff may still pick a not-offered day (they are warned); clients may not. */
+  offSelectable?: boolean
 }>()
 const emit = defineEmits<{ 'update:modelValue': [date: string] }>()
 
@@ -33,19 +39,23 @@ const cells = computed(() => {
   const first = new Date(c.getFullYear(), c.getMonth(), 1)
   const lead = (first.getDay() + 6) % 7 // Monday-first
   const days = new Date(c.getFullYear(), c.getMonth() + 1, 0).getDate()
-  const out: { key: string; day?: number; iso?: string; blocked?: boolean; partial?: boolean; past?: boolean; label?: string }[] = []
+  const out: { key: string; day?: number; iso?: string; blocked?: boolean; partial?: boolean; past?: boolean; off?: boolean; label?: string }[] = []
   for (let i = 0; i < lead; i++) out.push({ key: 'e' + i })
   for (let i = 1; i <= days; i++) {
     const d = new Date(c.getFullYear(), c.getMonth(), i)
     const s = iso(d)
     const past = d < today
-    const a = past ? null : dayAvailability(props.busy, s, props.slots)
-    const blocked = a?.state === 'full' || (!past && !!props.isFull?.(s))
+    const offered = props.slotsFor ? props.slotsFor(s) : props.slots
+    const off = !past && !offered.length
+    /* clients see the hours their package offers; staff, who may go outside them, see the whole day */
+    const counted = props.offSelectable ? props.slots : offered
+    const a = past || (off && !props.offSelectable) ? null : dayAvailability(props.busy, s, counted)
+    const blocked = a?.state === 'full' || (!past && !off && !!props.isFull?.(s))
     const partial = a?.state === 'partial'
-    const status = past ? 'Past' : blocked ? 'Fully booked'
-      : partial ? `Available, ${a!.free.length} of ${props.slots.length} hours open`
-      : 'Available'
-    out.push({ key: s, day: i, iso: s, blocked, partial, past, label: `${fmtDate(s)} — ${status}` })
+    const status = past ? 'Past' : off && !props.offSelectable ? (props.offLabel ?? 'Not offered')
+      : blocked ? 'Fully booked'
+      : (off ? `${props.offLabel ?? 'Not offered'}, ` : '') + (partial ? `available, ${a!.free.length} of ${counted.length} hours open` : 'available')
+    out.push({ key: s, day: i, iso: s, blocked, partial, past, off, label: `${fmtDate(s)} — ${status.charAt(0).toUpperCase()}${status.slice(1)}` })
   }
   return out
 })
@@ -76,9 +86,9 @@ const monthKey = computed(() => cursor.value.getFullYear() * 12 + cursor.value.g
           v-else
           type="button"
           class="calday"
-          :class="{ blocked: !loading && c.blocked, partial: !loading && c.partial, sel: modelValue === c.iso }"
+          :class="{ blocked: !loading && c.blocked, partial: !loading && c.partial, off: !loading && c.off, sel: modelValue === c.iso }"
           :style="{ '--col': i % 7 }"
-          :disabled="loading || c.blocked || c.past"
+          :disabled="loading || c.blocked || c.past || (c.off && !offSelectable)"
           :aria-pressed="modelValue === c.iso"
           :aria-label="loading ? `${c.day}, checking availability` : c.label"
           @click="emit('update:modelValue', c.iso!)"
@@ -91,6 +101,7 @@ const monthKey = computed(() => cursor.value.getFullYear() * 12 + cursor.value.g
       <span><i class="swatch swatch--free" />Open</span>
       <span><i class="swatch swatch--part" />Some times taken</span>
       <span><i class="swatch swatch--blk" />Fully booked</span>
+      <span v-if="slotsFor"><i class="swatch swatch--off" />{{ offLabel ?? 'Not offered' }}</span>
       <span><i class="swatch swatch--sel" />{{ selectedLabel ?? 'Your date' }}</span>
     </div>
   </div>
@@ -137,6 +148,10 @@ const monthKey = computed(() => cursor.value.getFullYear() * 12 + cursor.value.g
   border-color: transparent var(--tm-sys-color-secondary) transparent transparent;
 }
 .calday.partial.sel::after { border-right-color: var(--tm-sys-color-on-secondary); }
+/* not offered for the chosen package: the studio may be free, the package does
+   not start that day. Dashed and dim, never hatched: hatching means booked. */
+.calday.off:not(.sel), .calday.off:disabled { background: transparent; border: 1px dashed var(--tm-sys-color-outline); color: var(--tm-sys-color-on-surface-faint); }
+.calday.off:disabled { opacity: .7; }
 /* the chosen date keeps its fill under the pointer: it was just clicked, so
    the pointer is still on it */
 .calday.sel, .calday.sel:hover:not(:disabled) { background: var(--tm-sys-color-secondary); border-color: var(--tm-sys-color-secondary); color: var(--tm-sys-color-on-secondary); font-weight: 500; }
@@ -162,5 +177,6 @@ const monthKey = computed(() => cursor.value.getFullYear() * 12 + cursor.value.g
 .swatch--part { background: var(--tm-sys-elevation-2-bg); position: relative; overflow: hidden; }
 .swatch--part::after { content: ""; position: absolute; top: 0; right: 0; border-style: solid; border-width: 0 6px 6px 0; border-color: transparent var(--tm-sys-color-secondary) transparent transparent; }
 .swatch--blk { background-image: repeating-linear-gradient(135deg, rgba(200, 122, 69, .22) 0 1px, transparent 1px 5px); }
+.swatch--off { background: transparent; border-style: dashed; border-color: var(--tm-sys-color-outline); }
 .swatch--sel { background: var(--tm-sys-color-secondary); border-color: var(--tm-sys-color-secondary); }
 </style>

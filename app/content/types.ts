@@ -95,7 +95,14 @@ export interface Service {
   includes: string[]
   notes: string[]
   addons: Addon[]
+  /** When the package may start (see GLOSSARY.md, Package hours). Absent or null: any time the studio is open. */
+  packageHours?: PackageHours | null
 }
+
+/** One weekday of Package hours: starts from `from` up to the hour before `until`, both 'HH:00' ('24:00' allowed for until). */
+export interface HourWindow { from: string; until: string }
+/** Package hours, Monday first, seven entries: a window, or null for closed. */
+export type PackageHours = (HourWindow | null)[]
 
 /** Booking page copy, bookable hours and form choices, edited in the CMS. */
 export interface BookingSettings {

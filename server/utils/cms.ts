@@ -1,6 +1,7 @@
 import type { H3Event } from 'h3'
 import type { Addon, BookingSettings, Catalog, PackageRecord } from '../../app/content/types'
 import { SERVICES, BOOKING_DEFAULTS } from '../../app/content/services'
+import { parsePackageHours } from '../../app/utils/packageHours'
 
 /* The CMS store: Cloudflare D1, bound as DB (wrangler.dev.jsonc locally, the
    Pages project's bindings in production). Every reader falls back to the
@@ -38,7 +39,7 @@ interface PackageRow {
   id: string; tier: 'basic' | 'premium'; name: string; tag: string; price: number | null
   deposit_pct: number; hours: number; coverage: string; delivery: number; delivery_unit: 'weeks' | 'hours'
   live: number; blurb: string; includes: string; notes: string; sort: number; published: number
-  updated_at: string; updated_by: string | null
+  updated_at: string; updated_by: string | null; package_hours: string | null
 }
 interface AddonRow {
   package_id: string; id: string; name: string; unit: string; type: 'qty' | 'toggle'
@@ -63,6 +64,7 @@ export function packageFromRow(r: PackageRow, addons: AddonRow[]): PackageRecord
     blurb: r.blurb, includes: jsonList(r.includes), notes: jsonList(r.notes),
     addons: addons.filter((a) => a.package_id === r.id).sort((a, b) => a.sort - b.sort).map(addonFromRow),
     published: !!r.published, sort: r.sort, updatedAt: r.updated_at, updatedBy: r.updated_by ?? undefined,
+    packageHours: parsePackageHours(r.package_hours),
   }
 }
 
@@ -118,13 +120,14 @@ export async function assertNameFree(db: D1, name: string, exceptId: string): Pr
 export async function writePackage(db: D1, p: PackageRecord, by: string): Promise<void> {
   const upsert = db.prepare(`
     INSERT INTO packages (id, tier, name, tag, price, deposit_pct, hours, coverage, delivery, delivery_unit,
-      live, blurb, includes, notes, sort, published, updated_at, updated_by)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, datetime('now'), ?17)
+      live, blurb, includes, notes, sort, published, updated_at, updated_by, package_hours)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, datetime('now'), ?17, ?18)
     ON CONFLICT(id) DO UPDATE SET tier = ?2, name = ?3, tag = ?4, price = ?5, deposit_pct = ?6, hours = ?7,
       coverage = ?8, delivery = ?9, delivery_unit = ?10, live = ?11, blurb = ?12, includes = ?13, notes = ?14,
-      sort = ?15, published = ?16, updated_at = datetime('now'), updated_by = ?17`)
+      sort = ?15, published = ?16, updated_at = datetime('now'), updated_by = ?17, package_hours = ?18`)
     .bind(p.id, p.tier, p.name, p.tag, p.price, Math.round(p.dep * 100), p.hours, p.cov, p.delivery, p.deliveryUnit,
-      p.live ? 1 : 0, p.blurb, JSON.stringify(p.includes), JSON.stringify(p.notes), p.sort, p.published ? 1 : 0, by)
+      p.live ? 1 : 0, p.blurb, JSON.stringify(p.includes), JSON.stringify(p.notes), p.sort, p.published ? 1 : 0, by,
+      p.packageHours ? JSON.stringify(p.packageHours) : null)
   const clear = db.prepare('DELETE FROM addons WHERE package_id = ?1').bind(p.id)
   const inserts = p.addons.map((a, i) => db.prepare(`
     INSERT INTO addons (package_id, id, name, unit, type, price, max, description, affects, sort)

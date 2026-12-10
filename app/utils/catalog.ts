@@ -1,4 +1,5 @@
 import type { Addon, BookingSettings, PackageRecord, Tier } from '~/content/types'
+import { checkPackageHours } from '~/utils/packageHours'
 
 /* Shared by the booking page, the admin forms and the server: the admin shows
    the same errors the API would answer with, and the API never trusts the
@@ -32,7 +33,7 @@ export function blankPackage(): PackageRecord {
   return {
     id: '', tier: 'basic', name: '', tag: '', price: 0, dep: 0.5, hours: 1, cov: '1 hour',
     delivery: 48, deliveryUnit: 'hours', live: true, blurb: '', includes: [], notes: [], addons: [],
-    published: false, sort: 0,
+    published: false, sort: 0, packageHours: null,
   }
 }
 
@@ -90,10 +91,13 @@ export function checkPackage(input: unknown): Checked<PackageRecord> {
     return out
   })
 
+  const packageHours = checkPackageHours(p.packageHours, p.published === true, e)
+
   if (Object.keys(e).length) return { ok: false, errors: e }
   return {
     ok: true,
     value: {
+      packageHours,
       id, tier: tier!, name, tag: str(p.tag), price, dep: Math.round(dep * 100) / 100, hours, cov,
       delivery, deliveryUnit: deliveryUnit!, live: p.live !== false, blurb, includes, notes, addons,
       published: p.published === true, sort: Number.isInteger(p.sort) ? (p.sort as number) : 0,

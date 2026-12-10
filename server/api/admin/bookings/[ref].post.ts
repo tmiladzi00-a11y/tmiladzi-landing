@@ -1,4 +1,6 @@
 import { approvalQuote, clashes, studioToday } from '../../../../app/utils/booking'
+import { fmtDate } from '../../../../app/utils/dates'
+import { hoursSummary, isOffered } from '../../../../app/utils/packageHours'
 
 /* Staff decisions on a booking:
      approve  { start, hours, note?, override? }  holds the time; re-prices extra hours
@@ -7,9 +9,25 @@ import { approvalQuote, clashes, studioToday } from '../../../../app/utils/booki
      reschedule { date, start, note?, override? }  moves an approved booking; same length and price
      deposit-paid / deposit-unpaid                 records the deposit (no email)
    Approving over something that already holds the time needs override: true.
+   Moving a booking to a time outside its package's Package hours (a new date
+   or start; accepting at the requested time is always fine) needs
+   outsideHours: true: staff may, after the admin has warned them.
    The client is emailed either way; the response says whether that worked. */
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/
 const DATE = /^\d{4}-\d{2}-\d{2}$/
+
+/* 409 unless staff said yes: the package does not start then (its hours as they are now) */
+async function assertOffered(db: ReturnType<typeof requireDb>, packageId: string, date: string, start: string, allowed: unknown) {
+  if (allowed === true) return
+  const { services, settings } = await loadCatalog(db)
+  const pkg = services.find((s) => s.id === packageId)
+  if (!pkg || isOffered(pkg.packageHours, date, start)) return
+  throw createError({
+    statusCode: 409,
+    statusMessage: `${fmtDate(date)} at ${start} is outside ${pkg.name} hours (${hoursSummary(pkg.packageHours, settings)}).`,
+    data: { outsideHours: true },
+  })
+}
 
 export default defineEventHandler(async (event) => {
   const db = requireDb(event)
@@ -35,6 +53,7 @@ export default defineEventHandler(async (event) => {
     if (!start) errors.start = 'A start time, e.g. 09:00'
     if (!Number.isInteger(hours) || hours < 1 || hours > 24) errors.hours = 'Whole hours, 1 to 24'
     if (Object.keys(errors).length) throw createError({ statusCode: 422, statusMessage: 'Check the highlighted fields', data: errors })
+    if (start !== booking.start) await assertOffered(db, booking.packageId, booking.date, start!, body.outsideHours)
     const busy = (await readBusy(db, studioToday(Date.now() - 86_400_000))).filter((x) => x.key !== ref)
     const hit = clashes(busy, booking.date, start!, hours).map((x) => x.label)
     if (hit.length && body.override !== true) {
@@ -57,6 +76,7 @@ export default defineEventHandler(async (event) => {
     if (!errors.date && !errors.start && date === booking.date && start === booking.start) errors.date = 'That is when it already is'
     if (Object.keys(errors).length) throw createError({ statusCode: 422, statusMessage: 'Check the highlighted fields', data: errors })
     const hours = booking.approvedHours ?? booking.requestedHours
+    await assertOffered(db, booking.packageId, date!, start!, body.outsideHours)
     const busy = (await readBusy(db, studioToday(Date.now() - 86_400_000))).filter((x) => x.key !== ref)
     const hit = clashes(busy, date!, start!, hours).map((x) => x.label)
     if (hit.length && body.override !== true) {

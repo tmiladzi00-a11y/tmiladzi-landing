@@ -137,8 +137,8 @@ function edit() {
 
     <fieldset class="q">
       <legend class="q__legend"><span class="q__n">02</span>The sector the work sits in</legend>
-      <FormField id="b-sector" label="Sector" :error="fieldErr('sector')" required>
-        <select id="b-sector" v-model="f.sector" name="sector"><option value="" disabled>Choose…</option><option v-for="o in SECTORS" :key="o">{{ o }}</option></select>
+      <FormField v-slot="{ aria }" id="b-sector" label="Sector" :error="fieldErr('sector')" required>
+        <SelectMenu id="b-sector" v-model="f.sector" v-bind="aria" :options="SECTORS" placeholder="Choose…" />
       </FormField>
     </fieldset>
 
@@ -148,8 +148,8 @@ function edit() {
         <FormField id="b-project" label="Project name" :error="fieldErr('project')" required>
           <input id="b-project" v-model="f.project" name="project" required maxlength="120" autocomplete="off" placeholder="e.g. Mine safety week film">
         </FormField>
-        <FormField id="b-scope" label="Scope" :error="fieldErr('scope')" required>
-          <select id="b-scope" v-model="f.scope" name="scope"><option value="" disabled>Choose…</option><option v-for="o in SCOPES" :key="o">{{ o }}</option></select>
+        <FormField v-slot="{ aria }" id="b-scope" label="Scope" :error="fieldErr('scope')" required>
+          <SelectMenu id="b-scope" v-model="f.scope" v-bind="aria" :options="SCOPES" placeholder="Choose…" />
         </FormField>
       </FormRow>
     </fieldset>
@@ -166,18 +166,18 @@ function edit() {
       </FormRow>
       <FormRow>
         <FormField id="b-nda" label="NDA or site induction required?">
-          <select id="b-nda" v-model="f.nda" name="nda"><option v-for="o in NDA" :key="o">{{ o }}</option></select>
+          <SelectMenu id="b-nda" v-model="f.nda" :options="NDA" />
         </FormField>
         <FormField id="b-spec" label="Client technical spec to shoot to?">
-          <select id="b-spec" v-model="f.spec" name="spec"><option v-for="o in SPEC" :key="o">{{ o }}</option></select>
+          <SelectMenu id="b-spec" v-model="f.spec" :options="SPEC" />
         </FormField>
       </FormRow>
     </fieldset>
 
     <fieldset class="q">
       <legend class="q__legend"><span class="q__n">05</span>The budget band</legend>
-      <FormField id="b-budget" label="Budget band (ZMW)" :error="fieldErr('budget')" required>
-        <select id="b-budget" v-model="f.budget" name="budget"><option value="" disabled>Choose…</option><option v-for="o in BUDGETS" :key="o">{{ o }}</option></select>
+      <FormField v-slot="{ aria }" id="b-budget" label="Budget band (ZMW)" :error="fieldErr('budget')" required>
+        <SelectMenu id="b-budget" v-model="f.budget" v-bind="aria" :options="BUDGETS" placeholder="Choose…" />
       </FormField>
     </fieldset>
 
